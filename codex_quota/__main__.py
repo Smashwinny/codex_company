@@ -318,20 +318,21 @@ def _run_hud(args: list[str]) -> int:
     # url=要地址；列表=看重置提醒开关；kimi5/spark 等关键词=切换对应提醒。
     # 地址类回调读取的是触发时刻的 hud.public_url，隧道重连后始终推最新值
     cmd_listener = None
+    command_bridge = None
     if hud.notifier is not None:
         from .notify import NtfyCommandListener
         from .remote_cmd import handle_command
+        from .ui.phone_commands import PhoneCommandBridge
 
         def _on_phone_command(msg: str):
-            body, click = handle_command(msg, hud._current_views(), settings,
+            return handle_command(msg, hud._current_views(), settings,
                                          url=hud.public_url or hud.web_url,
                                          restart_url=restart_url)
-            if body:
-                hud.notifier.publish("codex-quota", body, tags="link", click=click)
 
+        command_bridge = PhoneCommandBridge(_on_phone_command, hud.notifier.publish, parent=hud)
         cmd_topic = hud.notifier.topic + "-cmd"
         cmd_listener = NtfyCommandListener(hud.notifier.server, cmd_topic,
-                                           _on_phone_command)
+                                           command_bridge.received.emit)
         cmd_listener.start()
         print(f"手机远程命令: ntfy 向主题 {cmd_topic} 发送 "
               f"url（要地址）/ urlrestartcmd（重连）/ 列表 / zai5 on 等（提醒开关）",
@@ -362,6 +363,8 @@ def _run_hud(args: list[str]) -> int:
         # 与 children.pid 删除之后，绝不会有后台线程重新 spawn cloudflared。
         if tunnel_restart_stop is not None:
             tunnel_restart_stop.set()
+        if command_bridge is not None:
+            command_bridge.close()
         if cmd_listener is not None:
             cmd_listener.stop()
         _quiesce_tunnel_restart(
