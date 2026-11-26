@@ -23,7 +23,7 @@ from typing import Callable, Optional
 
 from .app_server import QuotaSnapshot
 from .net import https_context
-from .state import key_excluded
+from .state import key_excluded, ProviderView, ViewState, bucket_label
 from .sysdirs import cache_dir
 
 RESET_THRESHOLD = 99.5  # 剩余量跨过此线视为"重置回满"
@@ -39,11 +39,15 @@ class ResetWatcher:
         self._threshold = threshold
         self._last: dict[tuple[str, str, str], float] = {}
 
-    def check(self, provider: str, snap: QuotaSnapshot,
+    def check(self, provider: str | ProviderView, snap: QuotaSnapshot,
               excludes: frozenset[str] = frozenset()) -> list[str]:
         """返回本次新发生的重置事件描述列表（多数时候为空）。
         excludes 排除的 "provider:桶:窗口"（或桶级前缀）不产生事件，
         但状态照常跟踪——重新勾选后不会因"排除期间刚好回满"补发假事件。"""
+        view = (ProviderView(provider.name, provider.display_name, ViewState(snapshot=snap), provider.metadata)
+                if isinstance(provider, ProviderView)
+                else ProviderView(provider, provider, ViewState(snapshot=snap)))
+        provider = view.name
         events: list[str] = []
         for limit in snap.limits:
             bucket = limit.limit_name or limit.limit_id
@@ -58,7 +62,7 @@ class ResetWatcher:
                         and not excluded):
                     # 事件不含 provider（调用方知道是谁）；主限额不带桶名，
                     # 与托盘摘要/勾选标签的展示习惯一致
-                    event = w.label if limit is snap.primary_limit and provider != "antigravity" \
+                    event = w.label if bucket_label(view, limit) is None \
                         else f"{bucket} · {w.label}"
                     events.append(event)
                 self._last[key] = cur
@@ -262,10 +266,11 @@ def _actual_reset_text(snap: QuotaSnapshot, event: str,
 
 
 def notify_resets(notifier: Optional[NtfyNotifier], watcher: ResetWatcher,
-                  provider: str, display_name: str, snap: QuotaSnapshot,
+                  provider: str | ProviderView, display_name: str, snap: QuotaSnapshot,
                   excludes: frozenset[str] = frozenset()) -> list[str]:
     """检测 + 推送；返回触发的事件列表（供日志/测试）。excludes 同 check。"""
     events = watcher.check(provider, snap, excludes)
+    provider = provider.name if isinstance(provider, ProviderView) else provider
     if notifier is not None:
         for event in events:
             when = _actual_reset_text(snap, event)

@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
 from .. import __version__, autostart
 from ..i18n import tr
-from ..state import ProviderView, StateStore, key_excluded, toggle_window, window_keys
+from ..state import ProviderView, StateStore, key_excluded, toggle_window, window_keys, limit_prefix
 from .widgets import COLOR_UNKNOWN, threshold_color
 
 ICON_SIZE = 64  # 绘制大尺寸让系统自行缩放，保证 HiDPI 清晰
@@ -111,9 +111,7 @@ def summary_lines(views: list[ProviderView]) -> list[str]:
             lines.append(f"{v.display_name} · " + tr("无数据"))
             continue
         for limit in snap.limits:
-            prefix = f"{v.display_name}"
-            if limit is not snap.primary_limit or v.name == "antigravity":
-                prefix += f" {limit.limit_name or limit.limit_id}"
+            prefix = limit_prefix(v, limit, separator=" ")
             for w in (limit.primary, limit.secondary):
                 if w is None:
                     continue

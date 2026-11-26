@@ -56,6 +56,8 @@ def parse_quota(payload: dict, now: float | None = None) -> QuotaSnapshot:
 
 
 class ZaiProvider:
+    aliases = ("glm",)
+
     name = "zai"
 
     def __init__(self, api_key=None, *, display_name="GLM (Z.ai)",

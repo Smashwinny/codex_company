@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from .i18n import tr
-from .state import ProviderView
+from .state import ProviderView, bucket_label
 
 DEFAULT_PORT = 8642
 MAX_PORT_ATTEMPTS = 20
@@ -136,6 +136,7 @@ def views_to_payload(views: list[ProviderView]) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "name": v.name,
             "display_name": v.display_name,
+            "color": v.metadata.color,
             "stale": st.stale,
             "error": st.error,
             "fetched_at": st.fetched_at,
@@ -146,7 +147,7 @@ def views_to_payload(views: list[ProviderView]) -> dict[str, Any]:
         if snap is not None:
             entry["plan"] = snap.plan_type
             for limit in snap.limits:
-                bucket = None if limit is snap.primary_limit and v.name != "antigravity" else (limit.limit_name or limit.limit_id)
+                bucket = bucket_label(v, limit)
                 for w in (limit.primary, limit.secondary):
                     if w is None:
                         continue
@@ -213,7 +214,7 @@ const T = {{
        ago_s: "s ago", ago_m: "m ago", ago_h: "h ago", updated: "updated ",
        nodata: "no data", stale: "stale"}}
 }}[LANG];
-const PCOLORS = {{codex: "#3fb950", kimi: "#a371f7"}};
+
 function color(rem) {{
   if (rem == null) return "#8b949e";
   return rem <= {crit} ? "#f85149" : rem <= {warn} ? "#d29922" : "#3fb950";
@@ -259,7 +260,7 @@ function render(data) {{
   app.innerHTML = "";
   for (const p of data.providers) {{
     const card = document.createElement("div"); card.className = "provider";
-    const c = (Object.prototype.hasOwnProperty.call(PCOLORS, p.name) ? PCOLORS[p.name] : null) || "#8b949e";
+    const c = /^#[0-9a-f]{{6}}$/i.test(p.color || "") ? p.color : "#8b949e";
     let html = `<div class="phead"><span class="dot" style="color:${{c}}">●</span> ` +
                `${{esc(p.display_name)}} <span class="plan">${{esc(p.plan || "")}}</span></div>`;
     if (!p.windows.length) {{
@@ -312,7 +313,14 @@ load();
 """
 
 
-def render_page(token: str) -> str:
+def render_page(token: str, thresholds: Optional[dict[str, float]] = None) -> str:
+    thresholds = thresholds or THRESHOLDS
+    try:
+        warn, crit = float(thresholds["warn"]), float(thresholds["crit"])
+        if not 0 < crit < warn <= 100:
+            raise ValueError("invalid thresholds")
+    except (KeyError, TypeError, ValueError):
+        warn, crit = THRESHOLDS["warn"], THRESHOLDS["crit"]
     lang = "zh" if tr("本周") == "本周" else "en"  # 跟随服务进程语言
     return _PAGE.format(
         lang=lang,
@@ -321,8 +329,8 @@ def render_page(token: str) -> str:
         subtitle="codex-quota · LAN",
         loading=tr("加载中…"),
         refresh=tr("立即刷新"),
-        warn=THRESHOLDS["warn"],
-        crit=THRESHOLDS["crit"],
+        warn=warn,
+        crit=crit,
     )
 
 
@@ -331,8 +339,10 @@ class WebServer:
 
     def __init__(self, get_views: Callable[[], list[ProviderView]], *,
                  port: int = DEFAULT_PORT, token: Optional[str] = None,
-                 host: str = "0.0.0.0"):
+                 host: str = "0.0.0.0",
+                 get_thresholds: Optional[Callable[[], dict[str, float]]] = None):
         self._get_views = get_views
+        self._get_thresholds = get_thresholds or (lambda: THRESHOLDS)
         self._req_port = port
         self.token = token or generate_token()
         self._host = host
@@ -375,6 +385,7 @@ class WebServer:
     def _make_handler(self):
         token = self.token
         get_views = self._get_views
+        get_thresholds = self._get_thresholds
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -385,7 +396,7 @@ class WebServer:
                                  and secrets.compare_digest(parts[2].encode("utf-8"),
                                                             token.encode("utf-8")))
                 if authenticated and len(parts) == 3:
-                    self._send(200, render_page(token).encode(), "text/html; charset=utf-8")
+                    self._send(200, render_page(token, get_thresholds()).encode(), "text/html; charset=utf-8")
                 elif authenticated and parts[3:] == ["api", "quotas"]:
                     payload = json.dumps(views_to_payload(get_views()), ensure_ascii=False)
                     self._send(200, payload.encode(), "application/json; charset=utf-8")

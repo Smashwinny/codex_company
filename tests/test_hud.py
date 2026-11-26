@@ -70,7 +70,8 @@ class TestHudSmoke:
     def test_antigravity_compact_keeps_both_shared_weekly_pools(self, hud):
         from tests.test_antigravity import view
         v = view()
-        hud._providers = [FakeProvider("antigravity", "Antigravity")]
+        from codex_quota.providers.antigravity import AntigravityProvider
+        hud._providers = [AntigravityProvider()]
         hud._stores = {"antigravity": StateStore()}
         hud._stores["antigravity"].state = v.state
         hud._compact = False

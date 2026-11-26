@@ -16,8 +16,8 @@ def _views():
     snap = codex_snapshot()
     main = snap.primary_limit
     main.secondary = QuotaWindow(used_percent=50, window_minutes=300)
-    return [SimpleNamespace(name="codex", display_name="Codex",
-                            state=SimpleNamespace(snapshot=snap))]
+    from codex_quota.state import ProviderView, ViewState
+    return [ProviderView("codex", "Codex", ViewState(snapshot=snap))]
 
 
 def _settings():
@@ -91,8 +91,9 @@ def _zai_views():
         {"type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 34},
         {"type": "TIME_LIMIT", "unit": 5, "number": 1, "percentage": 56},
     ]}})
-    return [SimpleNamespace(name="zai", display_name="GLM (Z.ai)",
-                            state=SimpleNamespace(snapshot=snapshot))]
+    from codex_quota.providers.zai import ZaiProvider
+    from codex_quota.state import ProviderView, ViewState
+    return [ProviderView.from_provider(ZaiProvider(), ViewState(snapshot=snapshot))]
 
 
 def test_restart_command_dispatches_instead_of_returning_old_url():

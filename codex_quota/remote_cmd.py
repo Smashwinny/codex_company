@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
-from .state import ProviderView, key_excluded, toggle_window, window_keys
+from .state import ProviderView, key_excluded, toggle_window, window_keys, limit_prefix
 
 _WORD_RE = re.compile(r"[a-z0-9一-鿿]+")
 
@@ -22,36 +22,40 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s·\-_]+", "", s.lower())
 
 
-def _match_antigravity(text, views):
-    """Exact shared-pool commands; never collide with the Claude provider."""
+def _match_groups(text: str, view: ProviderView) -> list[tuple[str, str]] | None:
+    """声明式分组命令：None 表示不属于该来源，空列表表示匹配但无窗口。"""
+    meta = view.metadata
+    if not meta.command_groups:
+        return None
     rest = text
-    for prefix in ('antigravity', 'ag'):
-        if rest.startswith(prefix):
-            rest = rest[len(prefix):]
+    prefixed = False
+    for prefix in sorted((view.name, *meta.aliases), key=len, reverse=True):
+        if rest.startswith(_norm(prefix)):
+            rest = rest[len(_norm(prefix)):]
+            prefixed = True
             break
     group_id = None
-    for prefix, key in (('gemini', 'gemini'), ('claude', '3p'), ('gpt', '3p')):
-        if rest.startswith(prefix):
-            rest = rest[len(prefix):]
+    for alias, key in sorted(meta.command_groups, key=lambda pair: len(pair[0]), reverse=True):
+        if (prefixed or alias in meta.bare_command_groups) and rest.startswith(_norm(alias)):
+            rest = rest[len(_norm(alias)):]
             group_id = key
             break
-    periods = {'': None, '本周': 10080, '周': 10080, 'weekly': 10080,
-               'week': 10080, '5': 300, '5h': 300, '5小时': 300}
-    if rest not in periods:
+    if not prefixed and group_id is None:
+        return None
+    periods = {"": None, "本周": 10080, "周": 10080, "weekly": 10080,
+               "week": 10080, "5": 300, "5h": 300, "5小时": 300}
+    if rest not in periods or view.state.snapshot is None:
         return []
     result = []
-    for view in views:
-        if view.name != 'antigravity' or view.state.snapshot is None:
+    for limit in view.state.snapshot.limits:
+        if group_id and limit.limit_id != group_id:
             continue
-        for limit in view.state.snapshot.limits:
-            if group_id and limit.limit_id != group_id:
+        for w in (limit.primary, limit.secondary):
+            if w is None or periods[rest] is not None and w.window_minutes != periods[rest]:
                 continue
-            for w in (limit.primary, limit.secondary):
-                if w is None or periods[rest] is not None and w.window_minutes != periods[rest]:
-                    continue
-                bucket = limit.limit_name or limit.limit_id
-                result.append((f'antigravity:{bucket}:{w.label}',
-                               f'Antigravity · {bucket} · {w.label}'))
+            bucket = limit.limit_name or limit.limit_id
+            result.append((f"{view.name}:{bucket}:{w.label}",
+                           f"{limit_prefix(view, limit)} · {w.label}"))
     return result
 
 
@@ -62,18 +66,20 @@ def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]
     或桶名片段（≥4 字符的词，如 spark）单独命中 → 该桶全部窗口。
     """
     ntext = _norm(text)
-    if ntext.startswith(("ag", "antigravity", "gemini")):
-        return _match_antigravity(ntext, views)
+    for view in views:
+        grouped = _match_groups(ntext, view)
+        if grouped is not None:
+            return grouped
     matches: list[tuple[str, str]] = []
     for v in views:
-        if v.name == "antigravity":
+        if v.metadata.command_groups:
             continue
         snap = v.state.snapshot
         if snap is None:
             continue
-        provider_hit = (_norm(v.name) in ntext or _norm(v.display_name) in ntext
-                        or v.name == "zai" and "glm" in ntext)
-        provider_all = ntext in {v.name, "glm" if v.name == "zai" else v.name}
+        aliases = tuple(_norm(a) for a in (v.name, *v.metadata.aliases))
+        provider_hit = any(a in ntext for a in (*aliases, _norm(v.display_name)))
+        provider_all = ntext in aliases
         for limit in snap.limits:
             bucket = limit.limit_name or limit.limit_id
             # 桶名按原始分隔符拆词（"GPT-5.3-Codex-Spark"→gpt/5/3/codex/spark）；
@@ -88,8 +94,7 @@ def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]
                 label_hit = (_norm(w.label) in ntext
                              or bool(digits) and digits in ntext)
                 if (provider_hit and (label_hit or provider_all)) or bucket_hit:
-                    prefix = (v.display_name if limit is snap.primary_limit
-                              else f"{v.display_name} · {bucket}")
+                    prefix = limit_prefix(v, limit)
                     matches.append((f"{v.name}:{bucket}:{w.label}",
                                     f"{prefix} · {w.label}"))
     return matches
@@ -97,6 +102,7 @@ def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]
 
 def _command_help(views: list[ProviderView]) -> str:
     known = " / ".join(label for _, label in window_keys(views)) or "（暂无数据）"
+    examples = " / ".join(example for v in views for example in v.metadata.command_examples)
     return ("可用命令（每次发送一条）：\n"
             "· url / 地址 — 获取当前访问地址\n"
             "· urlrestartcmd / urlrestart / 重连地址 — 重建公网隧道并推送新地址\n"
@@ -105,12 +111,10 @@ def _command_help(views: list[ProviderView]) -> str:
             "· 关键词切换提醒，如 kimi5、spark、codex本周\n"
             "· provider 名切换其全部提醒，如 codex、kimi、zai；glm 是 zai 的别名\n"
             "· zai5、zai本周、zai本月 — 切换 GLM 对应窗口提醒\n"
-            "· ag — Antigravity两组全部提醒；gemini / agclaude — 各组提醒\n"
-            "· gemini本周、gemini5、agclaude本周、agclaude5 — 分窗口提醒\n"
-            "  例如：gemini本周 on、agclaude5 off；ag本周 控制两组周提醒\n"
             "· 末尾加 on / 开启 或 off / 关闭，明确开启或关闭提醒\n"
             "  例如：zai5 on（开启5小时提醒）、zai off（关闭GLM全部提醒）\n"
             "提醒开关不会重置平台额度；只能操作已有数据的窗口。\n"
+            + (f"· 分组命令：{examples}\n" if examples else "") +
             f"当前窗口：{known}")
 
 

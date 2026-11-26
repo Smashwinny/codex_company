@@ -120,6 +120,8 @@ def parse_kimi_usage(payload: dict[str, Any], model: Optional[str] = None,
 
 
 class KimiProvider:
+    color = "#a371f7"
+
     name = "kimi"
     display_name = "Kimi"
 

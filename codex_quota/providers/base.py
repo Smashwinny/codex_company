@@ -10,16 +10,45 @@ QuotaSnapshot.provider 标识来源，HUD 按 provider 分区渲染。
 from __future__ import annotations
 
 import os
+import sys
+from dataclasses import dataclass, fields
 from typing import Protocol, runtime_checkable
 
 from ..app_server import QuotaSnapshot
 from .config import load_providers_config
 
 
+@dataclass(frozen=True)
+class ProviderMetadata:
+    """通用展示/命令能力；旧 provider 通过 metadata_for 自动获得默认值。"""
+
+    color: str = "#8b949e"
+    aliases: tuple[str, ...] = ()
+    show_primary_bucket: bool = False
+    compact_all_buckets: bool = False
+    command_groups: tuple[tuple[str, str], ...] = ()
+    bare_command_groups: tuple[str, ...] = ()
+    command_examples: tuple[str, ...] = ()
+
+
+def metadata_for(provider: object) -> ProviderMetadata:
+    return ProviderMetadata(**{
+        f.name: getattr(provider, f.name, f.default) for f in fields(ProviderMetadata)
+    })
+
+
 @runtime_checkable
 class Provider(Protocol):
     name: str          # 机器标识："codex" / "kimi"
     display_name: str  # 展示名："Codex" / "Kimi"
+
+    color: str = "#8b949e"
+    aliases: tuple[str, ...] = ()
+    show_primary_bucket: bool = False
+    compact_all_buckets: bool = False
+    command_groups: tuple[tuple[str, str], ...] = ()
+    bare_command_groups: tuple[str, ...] = ()
+    command_examples: tuple[str, ...] = ()
 
     def fetch(self) -> QuotaSnapshot:
         """取一次用量快照。失败抛异常，由调度层兜底。"""
@@ -48,7 +77,7 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     providers: list[Provider] = []
     if enabled("codex"):
         providers.append(CodexProvider())
-    if enabled("antigravity") and (os.path.isdir(os.path.expanduser("~/.gemini/antigravity"))
+    if sys.platform.startswith("linux") and enabled("antigravity") and (os.path.isdir(os.path.expanduser("~/.gemini/antigravity"))
                                     or "antigravity" in cfg):
         providers.append(AntigravityProvider())
     # 本地凭证存在则自动启用；配置显式声明也加载（无凭证时显示引导错误）

@@ -211,3 +211,22 @@ global.setInterval=()=>{};global.fetch=async()=>({ok:false});
     assert '<img' not in html
     assert '&lt;img' in html and '&quot;' in html and '&#39;' in html
     assert 'color:[object' not in html
+
+
+def test_thresholds_follow_settings_on_page_refresh(tmp_path):
+    from codex_quota.settings import Settings
+    settings = Settings(str(tmp_path / "settings.json"))
+    srv = WebServer(make_views, port=0, token="threshold-test", host="127.0.0.1",
+                    get_thresholds=lambda: {
+                        "warn": settings.get("color_warn_threshold"),
+                        "crit": settings.get("color_crit_threshold")})
+    srv.start()
+    try:
+        url = f"http://127.0.0.1:{srv.port}/t/threshold-test/"
+        assert "rem <= 10.0" in get(url)[1]
+        settings.set("color_warn_threshold", 50)
+        settings.set("color_crit_threshold", 20)
+        body = get(url)[1]
+        assert "rem <= 20.0" in body and "rem <= 50.0" in body
+    finally:
+        srv.stop()

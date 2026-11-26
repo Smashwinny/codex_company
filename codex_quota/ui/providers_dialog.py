@@ -151,6 +151,8 @@ class ProvidersDialog(QDialog):
         lay.addWidget(self._kimi_cb)
         lay.addWidget(self._claude_cb)
         self._antigravity_cb = QCheckBox("Gemini · Antigravity（本机登录，Linux）")
+        import sys
+        self._antigravity_cb.setEnabled(sys.platform.startswith("linux"))
         self._antigravity_cb.setChecked(bool(cfg.get("antigravity", {}).get("enabled", True)))
         lay.addWidget(self._antigravity_cb)
 
@@ -246,7 +248,8 @@ class ProvidersDialog(QDialog):
         cfg["codex"] = {"enabled": self._codex_cb.isChecked()}
         cfg["kimi"] = {"enabled": self._kimi_cb.isChecked()}
         cfg["claude"] = {"enabled": self._claude_cb.isChecked()}
-        cfg["antigravity"] = {"enabled": self._antigravity_cb.isChecked()}
+        if self._antigravity_cb.isEnabled():
+            cfg["antigravity"] = {"enabled": self._antigravity_cb.isChecked()}
         for spec in KEY_PROVIDER_SPECS:
             row = self._rows[spec["type"]]
             if row.cb.isChecked():

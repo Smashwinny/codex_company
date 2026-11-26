@@ -11,11 +11,12 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
-from .app_server import QuotaSnapshot, snapshot_from_dict, snapshot_to_dict
+from .app_server import QuotaSnapshot, RateLimit, snapshot_from_dict, snapshot_to_dict
 from .sysdirs import cache_dir
+from .providers.base import ProviderMetadata, metadata_for
 
 CACHE_MAX_AGE_S = 24 * 3600  # 超过 24 小时的缓存视为无效
 
@@ -48,6 +49,24 @@ class ProviderView:
     name: str
     display_name: str
     state: ViewState
+    metadata: ProviderMetadata = field(default_factory=ProviderMetadata)
+
+    @classmethod
+    def from_provider(cls, provider, state: ViewState) -> "ProviderView":
+        return cls(provider.name, provider.display_name, state, metadata_for(provider))
+
+
+def bucket_label(view: ProviderView, limit: RateLimit) -> Optional[str]:
+    """主桶按声明显示名称，其余桶始终显示；key 仍保留旧格式。"""
+    if (view.state.snapshot and limit is view.state.snapshot.primary_limit
+            and not getattr(view, "metadata", ProviderMetadata()).show_primary_bucket):
+        return None
+    return limit.limit_name or limit.limit_id
+
+
+def limit_prefix(view: ProviderView, limit: RateLimit, separator: str = " · ") -> str:
+    bucket = bucket_label(view, limit)
+    return f"{view.display_name}{separator}{bucket}" if bucket else view.display_name
 
 
 def window_keys(views: list[ProviderView]) -> list[tuple[str, str]]:
@@ -64,8 +83,7 @@ def window_keys(views: list[ProviderView]) -> list[tuple[str, str]]:
         for limit in snap.limits:
             bucket = limit.limit_name or limit.limit_id
             # 主限额不重复桶名（与托盘摘要行的展示习惯一致）
-            prefix = (v.display_name if limit is snap.primary_limit and v.name != "antigravity"
-                      else f"{v.display_name} · {bucket}")
+            prefix = limit_prefix(v, limit)
             for w in (limit.primary, limit.secondary):
                 if w is None:
                     continue

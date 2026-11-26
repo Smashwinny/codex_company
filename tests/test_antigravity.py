@@ -17,7 +17,8 @@ def payload(fraction=.27):
 
 
 def view():
-    return ProviderView('antigravity','Antigravity',ViewState(snapshot=parse_status(payload())))
+    from codex_quota.providers.antigravity import AntigravityProvider
+    return ProviderView.from_provider(AntigravityProvider(), ViewState(snapshot=parse_status(payload())))
 
 
 def test_shared_windows_and_reset():
@@ -73,8 +74,8 @@ def test_remote_groups_are_scoped_and_idempotent():
 def test_reset_events_name_each_shared_pool():
     from codex_quota.notify import ResetWatcher
     watcher = ResetWatcher()
-    watcher.check('antigravity',parse_status(payload(.5)))
-    events = watcher.check('antigravity',parse_status(payload(1)))
+    watcher.check(view(),parse_status(payload(.5)))
+    events = watcher.check(view(),parse_status(payload(1)))
     assert len(events) == 2
     assert any(e.startswith('Gemini ·') for e in events)
     assert any(e.startswith('Claude / GPT ·') for e in events)
@@ -100,3 +101,44 @@ def test_fetch_uses_public_ssl_context_only_for_loopback(monkeypatch):
     monkeypatch.setattr(ssl, '_create_unverified_context', lambda *a, **kw: pytest.fail('私有 SSL API'))
     assert len(module.AntigravityProvider().fetch().limits) == 2
     assert captured == ['https://127.0.0.1:12345/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary']
+
+
+def test_endpoint_cached_and_rediscovered_after_failure(monkeypatch):
+    from codex_quota.providers import antigravity as module
+    discoveries = []
+    endpoints = [(1234, "first")]
+    def discover():
+        discoveries.append(True)
+        return iter(endpoints)
+    monkeypatch.setattr(module, "discover", discover)
+    provider = module.AntigravityProvider()
+    calls = []
+    def fetch(endpoint):
+        calls.append(endpoint)
+        if endpoint not in endpoints:
+            raise OSError("service restarted")
+        return parse_status(payload())
+    monkeypatch.setattr(provider, "_fetch_endpoint", fetch)
+    provider.fetch()
+    provider.fetch()
+    assert len(discoveries) == 1
+    endpoints[:] = [(5678, "second")]
+    provider.fetch()
+    provider.fetch()
+    assert len(discoveries) == 2
+    assert calls[-1] == (5678, "second")
+    assert provider._endpoint == (5678, "second")
+    endpoints.clear()
+    with pytest.raises(AntigravityError):
+        provider.fetch()
+    assert provider._endpoint is None
+
+
+@pytest.mark.parametrize("platform,expected", [("linux", True), ("win32", False), ("darwin", False)])
+def test_assembly_platform_gate(tmp_path, monkeypatch, platform, expected):
+    from codex_quota.providers import base
+    cfg = tmp_path / "providers.toml"
+    cfg.write_text('[providers.antigravity]\nenabled = true\n')
+    monkeypatch.setattr(base.sys, "platform", platform)
+    monkeypatch.setenv("CODEX_QUOTA_PROVIDERS", "antigravity")
+    assert bool(base.default_providers(str(cfg))) is expected

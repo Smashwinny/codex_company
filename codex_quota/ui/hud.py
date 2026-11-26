@@ -42,6 +42,8 @@ from ..fetcher import QuotaFetcher, RefreshScheduler
 from ..i18n import tr
 from ..model_info import ModelInfo, read_model_info
 from ..notify import ResetWatcher, notify_resets
+from ..providers.base import metadata_for
+from ..state import bucket_label
 from ..settings import Settings
 from ..state import (
     ProviderView,
@@ -84,7 +86,7 @@ def _active_workspace(wmctrl_output: str) -> Optional[int]:
     return None
 
 # provider 分区标识色
-PROVIDER_COLORS = {"codex": "#3fb950", "kimi": "#a371f7"}
+
 
 # 模型徽章：fast（Spark / fast tier）用实心橙 pill + ⚡；普通模型用灰描边 pill
 BADGE_FAST_STYLE = (
@@ -230,7 +232,7 @@ class FloatingHud(QWidget):
         for name, store in self._stores.items():
             store.load_cached()
             if store.state.snapshot is not None:
-                self._watcher.check(name, store.state.snapshot)
+                self._watcher.check(next(v for v in self._current_views() if v.name == name), store.state.snapshot)
         self._apply()
 
         self._refresh_timer = QTimer(self)
@@ -371,7 +373,8 @@ class FloatingHud(QWidget):
             logger.info("provider %s 已恢复", provider)
         display = next((p.display_name for p in self._providers if p.name == provider),
                        provider)
-        notify_resets(self.notifier, self._watcher, provider, display, snap,
+        notify_resets(self.notifier, self._watcher,
+                      next(v for v in self._current_views() if v.name == provider), display, snap,
                       frozenset(self._settings.get("notify_excludes") or []))
         self._apply()
 
@@ -381,8 +384,7 @@ class FloatingHud(QWidget):
 
     def _current_views(self) -> list[ProviderView]:
         return [
-            ProviderView(name=p.name, display_name=p.display_name,
-                         state=self._stores[p.name].state)
+            ProviderView.from_provider(p, self._stores[p.name].state)
             for p in self._providers
         ]
 
@@ -421,51 +423,34 @@ class FloatingHud(QWidget):
                 body.setStyleSheet(f"color: {FG_DIM};")
                 self._content.addWidget(body)
                 continue
-            if p.name == "antigravity":
-                for limit in snap.limits:
-                    wins = [w for w in (limit.primary, None if self._compact else limit.secondary)
-                            if w is not None and not _hidden(limit, w)]
-                    if not wins:
-                        continue
-                    title = QLabel(f"  ── {limit.limit_name or limit.limit_id} ──")
-                    title.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
-                    self._content.addWidget(title)
-                    for w in wins:
-                        self._add_window_row(w, snap.fetched_at)
-                self._add_fresh_line(st)
-                continue
+            view = ProviderView.from_provider(p, st)
             now_ts = snap.fetched_at
-            main = snap.primary_limit
-            if main is not None:
-                if not _hidden(main, main.primary):
-                    self._add_window_row(main.primary, now_ts)
-                if (main.secondary is not None and not self._compact
-                        and not _hidden(main, main.secondary)):
-                    self._add_window_row(main.secondary, now_ts)
-                if main.credits is not None and main.credits.has_credits and not self._compact:
-                    c = main.credits
+            for index, limit in enumerate(snap.limits):
+                if self._compact and index > 0 and not view.metadata.compact_all_buckets:
+                    continue
+                wins = [w for w in (limit.primary, None if self._compact else limit.secondary)
+                        if w is not None and not _hidden(limit, w)]
+                title = bucket_label(view, limit)
+                if wins and title:
+                    sep = QLabel(f"  ── {title} ──")
+                    sep.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
+                    self._content.addWidget(sep)
+                for w in wins:
+                    self._add_window_row(w, now_ts)
+                if (index == 0 and limit.credits is not None
+                        and limit.credits.has_credits and not self._compact):
+                    c = limit.credits
                     balance = tr("无限") if c.unlimited else (c.balance or "?")
                     lbl = QLabel("  " + tr("信用额度余额: {b}").format(b=balance))
                     lbl.setStyleSheet(f"color: {FG_DIM};")
                     self._content.addWidget(lbl)
-            if not self._compact:
-                for extra in snap.limits[1:]:
-                    wins = [w for w in (extra.primary, extra.secondary)
-                            if w is not None and not _hidden(extra, w)]
-                    if not wins:
-                        continue  # 整桶隐藏：分隔线也不显示
-                    sep = QLabel(f"  ── {extra.limit_name or extra.limit_id} ──")
-                    sep.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
-                    self._content.addWidget(sep)
-                    for w in wins:
-                        self._add_window_row(w, now_ts)
             self._add_fresh_line(st)  # 每个分区自己的更新时间
 
         self._update_footer()
         self.adjustSize()
 
     def _add_provider_header(self, provider, st: ViewState) -> None:
-        color = PROVIDER_COLORS.get(provider.name, FG_DIM)
+        color = metadata_for(provider).color
         plan = ""
         if st.snapshot is not None and st.snapshot.plan_type:
             plan = f" · {st.snapshot.plan_type}"

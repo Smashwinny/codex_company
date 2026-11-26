@@ -176,7 +176,11 @@ def _run_hud(args: list[str]) -> int:
             token = generate_token()
             settings.set("web_token", token)
         web_server = WebServer(hud._current_views,
-                               port=int(settings.get("web_port")), token=token)
+                               port=int(settings.get("web_port")), token=token,
+                               get_thresholds=lambda: {
+                                   "warn": settings.get("color_warn_threshold"),
+                                   "crit": settings.get("color_crit_threshold"),
+                               })
         try:
             web_server.start()
             hud.web_url = web_server.url
