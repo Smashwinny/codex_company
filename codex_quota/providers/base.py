@@ -63,6 +63,7 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     from .claude_code import ClaudeCodeProvider, credentials_path
     from .codex import CodexProvider
     from .deepseek import DeepSeekProvider, read_dsh_api_key
+    from .grok import GrokProvider, find_grok_bin
     from .kimi import KimiProvider, find_kimi_bin
     from .openrouter import OpenRouterProvider
     from .zai import ZaiProvider
@@ -87,6 +88,8 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     if enabled("kimi") and (find_kimi_bin() is not None
                             or os.path.isdir(os.path.expanduser("~/.kimi-code/server/instances"))):
         providers.append(KimiProvider())
+    if enabled("grok") and (find_grok_bin() is not None or "grok" in cfg):
+        providers.append(GrokProvider())
 
     # 配置中的密钥型预设 provider
     for name, section in cfg.items():

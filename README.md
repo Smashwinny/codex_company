@@ -100,7 +100,7 @@ Kimi provider 扫描 `~/.kimi-code/server/instances/*.json`，使用120秒内的
 
 悬浮窗标题栏 **＋（添加额度来源）**，或托盘菜单 → **管理额度来源 / Manage providers**，无需编辑文件：
 
-- **本地工具**（开关即可）：Codex、Kimi、Claude Code（自动读本地登录凭证）
+- **本地工具**（开关即可）：Codex、Kimi、Claude Code（自动读本地登录凭证）、Grok（由本机 CLI 管理登录）
 - **云端服务**（填 API key）：GLM (Z.ai)、DeepSeek、OpenRouter——key 可填 `$环境变量` 引用，
   点"测试连接"即时验证，保存即热重载（不用重启）
 - **手动余额**（免 key）：不想提供任何 key 时用——定期把网页上看到的余额
@@ -112,6 +112,7 @@ Kimi provider 扫描 `~/.kimi-code/server/instances/*.json`，使用120秒内的
 |------|----------|------|
 | Codex | 本地 `codex app-server` JSON-RPC | 5小时/本周窗口 % |
 | Kimi | 本地 `kimi web` `/api/v1/oauth/usage` | 5小时/本周窗口 % |
+| Grok | 本地 `grok agent stdio` 的 `_x.ai/billing` | 套餐用量 %、服务端周期与重置时间 |
 | Claude Code | `api.anthropic.com/api/oauth/usage`（本地 OAuth token） | 5小时/本周窗口 % |
 | DeepSeek | `api.deepseek.com/user/balance` | 余额 ¥xx |
 | OpenRouter | `openrouter.ai/api/v1/credits` | 已用 % + 余额 $xx |
@@ -285,6 +286,17 @@ Kimi 登录凭据由本账户的 Kimi CLI 统一维护在 `~/.kimi-code`，
 若没有 Kimi Web 实例，检查 `systemctl --user status kimi-code-web.service`；
 已安装该服务时可运行 `systemctl --user enable --now kimi-code-web.service`。
 此服务可独立运行，不需要启动飞书机器人。
+
+### Grok
+
+检测到官方 `grok` CLI 时自动加入；先在本机终端执行 `grok login`。
+本项目只调用 `grok agent stdio` 的 `_x.ai/billing`，认证由 CLI 管理，
+不读取登录凭据、不发起模型任务，每次查询结束即清理查询子进程。
+可用 `GROK_BIN` 指定可执行文件，或在“管理额度来源”中开关。
+显示服务端套餐用量，周期由起止时间计算（明确标记 weekly 时可回退周窗口）；
+缺失百分比会报错，未知重置时间不推算。这里不是 xAI Console API 余额，
+是否与 Grok Bot 共享额度以实际账户套餐为准。
+ntfy 支持 `grok本周 off`、`grokbot off` 等提醒开关；不会重置平台额度。
 
 ### Gemini / Antigravity
 
