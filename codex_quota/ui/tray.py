@@ -112,7 +112,7 @@ def summary_lines(views: list[ProviderView]) -> list[str]:
             continue
         for limit in snap.limits:
             prefix = f"{v.display_name}"
-            if limit is not snap.primary_limit:
+            if limit is not snap.primary_limit or v.name == "antigravity":
                 prefix += f" {limit.limit_name or limit.limit_id}"
             for w in (limit.primary, limit.secondary):
                 if w is None:

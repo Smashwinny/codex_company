@@ -38,6 +38,8 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     from .openrouter import OpenRouterProvider
     from .zai import ZaiProvider
 
+    from .antigravity import AntigravityProvider
+
     cfg = load_providers_config(config_path)
 
     def enabled(name: str) -> bool:
@@ -46,6 +48,9 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     providers: list[Provider] = []
     if enabled("codex"):
         providers.append(CodexProvider())
+    if enabled("antigravity") and (os.path.isdir(os.path.expanduser("~/.gemini/antigravity"))
+                                    or "antigravity" in cfg):
+        providers.append(AntigravityProvider())
     # 本地凭证存在则自动启用；配置显式声明也加载（无凭证时显示引导错误）
     if enabled("claude") and (credentials_path() is not None
                               or cfg.get("claude", {}).get("type") == "claude"):

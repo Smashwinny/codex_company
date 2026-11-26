@@ -67,6 +67,25 @@ class TestHudSmoke:
         assert "更新于" in hud._fresh_labels[0][0].text()
         assert hud._footer.isHidden()  # 有数据时全局页脚隐藏
 
+    def test_antigravity_compact_keeps_both_shared_weekly_pools(self, hud):
+        from tests.test_antigravity import view
+        v = view()
+        hud._providers = [FakeProvider("antigravity", "Antigravity")]
+        hud._stores = {"antigravity": StateStore()}
+        hud._stores["antigravity"].state = v.state
+        hud._compact = False
+        hud._apply()
+        assert len(hud._rows) == 4
+        assert all(row.pct.text() != "?" for row, _ in hud._rows)
+        hud._compact = True
+        hud._apply()
+        assert len(hud._rows) == 2
+        assert all(w.window_minutes == 10080 for _, w in hud._rows)
+        keys = __import__('codex_quota.state', fromlist=['window_keys']).window_keys([v])
+        hud._settings.set("hud_hidden", [keys[0][0]])
+        hud._apply()
+        assert len(hud._rows) == 1
+
     def test_hidden_windows_not_rendered(self, hud):
         """显示内容开关：hud_hidden 里的窗口不渲染，整桶隐藏连分隔线都没有。"""
         hud._stores["codex"].on_success(snap())

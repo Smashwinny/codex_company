@@ -58,7 +58,7 @@ class ResetWatcher:
                         and not excluded):
                     # 事件不含 provider（调用方知道是谁）；主限额不带桶名，
                     # 与托盘摘要/勾选标签的展示习惯一致
-                    event = w.label if limit is snap.primary_limit \
+                    event = w.label if limit is snap.primary_limit and provider != "antigravity" \
                         else f"{bucket} · {w.label}"
                     events.append(event)
                 self._last[key] = cur

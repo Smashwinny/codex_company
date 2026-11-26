@@ -22,6 +22,39 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s·\-_]+", "", s.lower())
 
 
+def _match_antigravity(text, views):
+    """Exact shared-pool commands; never collide with the Claude provider."""
+    rest = text
+    for prefix in ('antigravity', 'ag'):
+        if rest.startswith(prefix):
+            rest = rest[len(prefix):]
+            break
+    group_id = None
+    for prefix, key in (('gemini', 'gemini'), ('claude', '3p'), ('gpt', '3p')):
+        if rest.startswith(prefix):
+            rest = rest[len(prefix):]
+            group_id = key
+            break
+    periods = {'': None, '本周': 10080, '周': 10080, 'weekly': 10080,
+               'week': 10080, '5': 300, '5h': 300, '5小时': 300}
+    if rest not in periods:
+        return []
+    result = []
+    for view in views:
+        if view.name != 'antigravity' or view.state.snapshot is None:
+            continue
+        for limit in view.state.snapshot.limits:
+            if group_id and limit.limit_id != group_id:
+                continue
+            for w in (limit.primary, limit.secondary):
+                if w is None or periods[rest] is not None and w.window_minutes != periods[rest]:
+                    continue
+                bucket = limit.limit_name or limit.limit_id
+                result.append((f'antigravity:{bucket}:{w.label}',
+                               f'Antigravity · {bucket} · {w.label}'))
+    return result
+
+
 def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]]:
     """关键词 → 命中的 (key, 标签) 列表。
 
@@ -29,8 +62,12 @@ def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]
     或桶名片段（≥4 字符的词，如 spark）单独命中 → 该桶全部窗口。
     """
     ntext = _norm(text)
+    if ntext.startswith(("ag", "antigravity", "gemini")):
+        return _match_antigravity(ntext, views)
     matches: list[tuple[str, str]] = []
     for v in views:
+        if v.name == "antigravity":
+            continue
         snap = v.state.snapshot
         if snap is None:
             continue
@@ -68,6 +105,9 @@ def _command_help(views: list[ProviderView]) -> str:
             "· 关键词切换提醒，如 kimi5、spark、codex本周\n"
             "· provider 名切换其全部提醒，如 codex、kimi、zai；glm 是 zai 的别名\n"
             "· zai5、zai本周、zai本月 — 切换 GLM 对应窗口提醒\n"
+            "· ag — Antigravity两组全部提醒；gemini / agclaude — 各组提醒\n"
+            "· gemini本周、gemini5、agclaude本周、agclaude5 — 分窗口提醒\n"
+            "  例如：gemini本周 on、agclaude5 off；ag本周 控制两组周提醒\n"
             "· 末尾加 on / 开启 或 off / 关闭，明确开启或关闭提醒\n"
             "  例如：zai5 on（开启5小时提醒）、zai off（关闭GLM全部提醒）\n"
             "提醒开关不会重置平台额度；只能操作已有数据的窗口。\n"

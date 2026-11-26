@@ -64,7 +64,7 @@ def window_keys(views: list[ProviderView]) -> list[tuple[str, str]]:
         for limit in snap.limits:
             bucket = limit.limit_name or limit.limit_id
             # 主限额不重复桶名（与托盘摘要行的展示习惯一致）
-            prefix = (v.display_name if limit is snap.primary_limit
+            prefix = (v.display_name if limit is snap.primary_limit and v.name != "antigravity"
                       else f"{v.display_name} · {bucket}")
             for w in (limit.primary, limit.secondary):
                 if w is None:

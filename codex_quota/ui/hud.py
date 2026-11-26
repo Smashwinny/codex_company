@@ -421,6 +421,19 @@ class FloatingHud(QWidget):
                 body.setStyleSheet(f"color: {FG_DIM};")
                 self._content.addWidget(body)
                 continue
+            if p.name == "antigravity":
+                for limit in snap.limits:
+                    wins = [w for w in (limit.primary, None if self._compact else limit.secondary)
+                            if w is not None and not _hidden(limit, w)]
+                    if not wins:
+                        continue
+                    title = QLabel(f"  ── {limit.limit_name or limit.limit_id} ──")
+                    title.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
+                    self._content.addWidget(title)
+                    for w in wins:
+                        self._add_window_row(w, snap.fetched_at)
+                self._add_fresh_line(st)
+                continue
             now_ts = snap.fetched_at
             main = snap.primary_limit
             if main is not None:

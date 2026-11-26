@@ -146,7 +146,7 @@ def views_to_payload(views: list[ProviderView]) -> dict[str, Any]:
         if snap is not None:
             entry["plan"] = snap.plan_type
             for limit in snap.limits:
-                bucket = None if limit is snap.primary_limit else (limit.limit_name or limit.limit_id)
+                bucket = None if limit is snap.primary_limit and v.name != "antigravity" else (limit.limit_name or limit.limit_id)
                 for w in (limit.primary, limit.secondary):
                     if w is None:
                         continue
