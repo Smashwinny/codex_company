@@ -6,7 +6,7 @@ Windows / Linux 桌面端 AI 编程工具额度实时监控（**Codex + Kimi**�
   不读取 `auth.json`、不接触登录凭证、网络零外发。
 - **Kimi 数据源**：复用本机已有 `kimi web` 的只读接口 `GET /api/v1/oauth/usage`。
   本应用不启动、不停止、不重启 Kimi Web，也不会执行 `kimi login`；Ubuntu 上由
-  `/home/hulk/stupid` 的 `kimi-code-web.service` 唯一负责生命周期。
+  当前系统账户的 `kimi-code-web.service` 唯一负责生命周期，不依赖飞书机器人启动。
 - **隐私**：所有数据仅保留在本机。
 
 > 设计调研与整体规划见 [DESIGN.md](DESIGN.md)。
@@ -272,3 +272,22 @@ MIT
 
 这些开关只控制额度重置时的通知，不会重置平台额度。未取得额度数据的窗口不能操作。
 不增加公网健康轮询，仍保留原有的进程退出自动恢复；主机断网或程序退出时无法接收指令。
+
+
+### Kimi 账户凭据与独立运行
+
+Kimi 登录凭据由本账户的 Kimi CLI 统一维护在 `~/.kimi-code`，
+额度程序不另存一份，也不从飞书机器人读取 API Key。
+`server.token` 仅用于访问本机 Kimi Web；平台登录凭据由 Kimi 自身管理。
+飞书机器人恢复后也应继续复用同一账户服务，不另起 Kimi Web 或另存登录凭据。
+
+若提示“登录已失效”，在桌面登录账户下运行 `kimi login` 完成授权，再刷新额度。
+若没有 Kimi Web 实例，检查 `systemctl --user status kimi-code-web.service`；
+已安装该服务时可运行 `systemctl --user enable --now kimi-code-web.service`。
+此服务可独立运行，不需要启动飞书机器人。
+
+### Gemini / Antigravity
+
+Linux 下自动检测本账户 `~/.gemini/antigravity`，读取运行中 Antigravity 的本机只读用户状态接口，按服务端共享分组显示周额度和5小时额度。需保持 Antigravity 启动并已登录；无需另填 Google API Key。可在管理额度来源中关闭。此处不是 Gemini 网页或 AI Studio 额度；不累加可能共享的模型额度。使用 `RetrieveUserQuotaSummary` 返回的窗口周期，不从逐模型接口猜测。展开显示两组各两行，折叠保留两组周额度。
+
+ntfy：`ag on/off` 控制全部 Antigravity 提醒；`gemini本周 on`、`gemini5 off`、`agclaude本周 on`、`agclaude5 off` 按组和窗口控制。`列表` 同时显示四个开关和命令帮助。未返回重置时间时显示“重置时间未知”，不推算不存在的倒计时。
