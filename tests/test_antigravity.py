@@ -78,3 +78,25 @@ def test_reset_events_name_each_shared_pool():
     assert len(events) == 2
     assert any(e.startswith('Gemini ·') for e in events)
     assert any(e.startswith('Claude / GPT ·') for e in events)
+
+
+def test_fetch_uses_public_ssl_context_only_for_loopback(monkeypatch):
+    import io
+    import json
+    import ssl
+    from codex_quota.providers import antigravity as module
+    captured = []
+    def opener(*handlers):
+        https = next(h for h in handlers if isinstance(h, module.urllib.request.HTTPSHandler))
+        assert https._context.check_hostname is False
+        assert https._context.verify_mode == ssl.CERT_NONE
+        class Client:
+            def open(self, request, timeout):
+                captured.append(request.full_url)
+                return io.BytesIO(json.dumps(payload()).encode())
+        return Client()
+    monkeypatch.setattr(module, 'discover', lambda: iter([(12345, 'local-token')]))
+    monkeypatch.setattr(module.urllib.request, 'build_opener', opener)
+    monkeypatch.setattr(ssl, '_create_unverified_context', lambda *a, **kw: pytest.fail('私有 SSL API'))
+    assert len(module.AntigravityProvider().fetch().limits) == 2
+    assert captured == ['https://127.0.0.1:12345/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary']

@@ -2,6 +2,8 @@
 
 The local CSRF credential stays in memory; no Google credentials are copied.
 """
+from __future__ import annotations
+
 import json
 import math
 import os
@@ -93,8 +95,11 @@ class AntigravityProvider:
     def fetch(self):
         # The app uses a self-signed loopback certificate. Disable verification only
         # for these discovered localhost endpoints and never forward through proxies.
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-            urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+            urllib.request.HTTPSHandler(context=context))
         for port, token in discover():
             req = urllib.request.Request(
                 f'https://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary',
