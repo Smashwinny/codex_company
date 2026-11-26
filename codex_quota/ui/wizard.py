@@ -91,11 +91,14 @@ class SetupWizardDialog(QDialog):
         # 可选功能卡片
         feat_card, feat_lay = _card()
         feat_lay.addWidget(self._section_label(tr("可选功能")))
-        self._web_cb = QCheckBox(tr("手机访问（局域网 + 公网隧道）"))
+        self._web_cb = QCheckBox(tr("手机访问（局域网）"))
         self._web_cb.setChecked(bool(settings.get("web_enabled")))
+        self._tunnel_cb = QCheckBox(tr("公网隧道（需开启手机访问）"))
+        self._tunnel_cb.setChecked(bool(settings.get("tunnel_enabled")))
         self._notify_cb = QCheckBox(tr("额度重置推送（ntfy）"))
         self._notify_cb.setChecked(bool(settings.get("notify_enabled")))
         feat_lay.addWidget(self._web_cb)
+        feat_lay.addWidget(self._tunnel_cb)
         feat_lay.addWidget(self._notify_cb)
         lay.addWidget(feat_card)
 
@@ -257,16 +260,19 @@ class SetupWizardDialog(QDialog):
 
     # ---------- 结果 ----------
 
+    def _save_features(self) -> None:
+        self._settings.set("web_enabled", self._web_cb.isChecked())
+        self._settings.set("tunnel_enabled", self._tunnel_cb.isChecked())
+        self._settings.set("notify_enabled", self._notify_cb.isChecked())
+
     def _on_skip(self) -> None:
+        self._save_features()
         self._settings.set("wizard_done", True)
         self._settings.set("codex_setup_snoozed", True)
         self.accept()
 
     def _on_finish(self) -> None:
-        web = self._web_cb.isChecked()
-        self._settings.set("web_enabled", web)
-        self._settings.set("tunnel_enabled", web)  # 隧道随手机访问开关
-        self._settings.set("notify_enabled", self._notify_cb.isChecked())
+        self._save_features()
         self._settings.set("wizard_done", True)
         self._settings.set("codex_setup_snoozed", False)
         self.accept()

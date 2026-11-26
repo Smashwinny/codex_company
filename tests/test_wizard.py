@@ -59,8 +59,9 @@ class TestWizard:
 
     def test_checkboxes_from_settings(self, wizard, settings):
         cbs = wizard.findChildren(QCheckBox)
-        assert wizard._web_cb.isChecked() is True     # 默认开
-        assert wizard._notify_cb.isChecked() is True
+        assert wizard._web_cb.isChecked() is False    # 新安装默认关闭
+        assert wizard._notify_cb.isChecked() is False
+        assert wizard._tunnel_cb.isChecked() is False
 
     def test_finish_saves_settings(self, wizard, settings):
         wizard._web_cb.setChecked(False)
@@ -69,7 +70,7 @@ class TestWizard:
         fresh = Settings(path=settings._path)
         assert fresh.get("wizard_done") is True
         assert fresh.get("web_enabled") is False
-        assert fresh.get("tunnel_enabled") is False  # 随 web 开关
+        assert fresh.get("tunnel_enabled") is False  # 隧道独立，默认关闭
         assert fresh.get("notify_enabled") is True
 
     def test_skip_marks_done_only(self, wizard, settings):
@@ -77,7 +78,20 @@ class TestWizard:
         fresh = Settings(path=settings._path)
         assert fresh.get("wizard_done") is True
         assert fresh.get("codex_setup_snoozed") is True
-        assert fresh.get("web_enabled") is True  # 未改动
+        assert fresh.get("web_enabled") is False  # 未改动
+
+    def test_opt_in_all_features(self, wizard, settings):
+        for cb in (wizard._web_cb, wizard._tunnel_cb, wizard._notify_cb):
+            cb.setChecked(True)
+        wizard._on_finish()
+        saved = Settings(path=settings._path)
+        assert all(saved.get(k) for k in ("web_enabled", "tunnel_enabled", "notify_enabled"))
+
+    def test_lan_without_tunnel(self, wizard, settings):
+        wizard._web_cb.setChecked(True)
+        wizard._on_finish()
+        saved = Settings(path=settings._path)
+        assert saved.get("web_enabled") and not saved.get("tunnel_enabled")
 
     def test_copy_button(self, wizard):
         btn = next(b for b in wizard.findChildren(QPushButton)
