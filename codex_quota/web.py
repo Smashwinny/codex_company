@@ -219,7 +219,7 @@ function color(rem) {{
   return rem <= {crit} ? "#f85149" : rem <= {warn} ? "#d29922" : "#3fb950";
 }}
 function absColor(level) {{
-  return {{crit: "#f85149", warn: "#d29922", ok: "#3fb950"}}[level] || "#8b949e";
+  return level === "crit" ? "#f85149" : level === "warn" ? "#d29922" : level === "ok" ? "#3fb950" : "#8b949e";
 }}
 function pctText(rem) {{
   if (rem == null) return "?";
@@ -249,34 +249,39 @@ function ago(ts) {{
   if (a < 3600) return Math.floor(a/60) + T.ago_m;
   return Math.floor(a/3600) + T.ago_h;
 }}
+function esc(value) {{
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({{
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }}[ch]));
+}}
 function render(data) {{
   const app = document.getElementById("app");
   app.innerHTML = "";
   for (const p of data.providers) {{
     const card = document.createElement("div"); card.className = "provider";
-    const c = PCOLORS[p.name] || "#8b949e";
+    const c = (Object.prototype.hasOwnProperty.call(PCOLORS, p.name) ? PCOLORS[p.name] : null) || "#8b949e";
     let html = `<div class="phead"><span class="dot" style="color:${{c}}">●</span> ` +
-               `${{p.display_name}} <span class="plan">${{p.plan || ""}}</span></div>`;
+               `${{esc(p.display_name)}} <span class="plan">${{esc(p.plan || "")}}</span></div>`;
     if (!p.windows.length) {{
-      html += `<div class="err">⚠ ${{p.error || T.nodata}}</div>`;
+      html += `<div class="err">⚠ ${{esc(p.error || T.nodata)}}</div>`;
     }} else {{
       let bucket = null;
       for (const w of p.windows) {{
         if (w.bucket !== bucket) {{
           bucket = w.bucket;
-          if (bucket) html += `<div class="bucket">── ${{bucket}} ──</div>`;
+          if (bucket) html += `<div class="bucket">── ${{esc(bucket)}} ──</div>`;
         }}
         const rem = w.remaining;
         if (w.abs_text) {{
           // 余额型：无进度条，显示绝对余额
-          html += `<div class="wrow"><div class="wtop"><span class="wlabel">${{w.label}}</span>` +
-            `<span class="pct" style="flex:1;color:${{absColor(w.abs_level)}}">${{w.abs_text}}</span></div></div>`;
+          html += `<div class="wrow"><div class="wtop"><span class="wlabel">${{esc(w.label)}}</span>` +
+            `<span class="pct" style="flex:1;color:${{absColor(w.abs_level)}}">${{esc(w.abs_text)}}</span></div></div>`;
         }} else {{
-          html += `<div class="wrow"><div class="wtop"><span class="wlabel">${{w.label}}</span>` +
-            `<div class="track"><div class="fill" data-reset="${{w.reset_at||""}}" ` +
+          html += `<div class="wrow"><div class="wtop"><span class="wlabel">${{esc(w.label)}}</span>` +
+            `<div class="track"><div class="fill" data-reset="${{esc(w.reset_at||"")}}" ` +
             `style="width:${{rem==null?0:Math.min(rem,100)}}%;background:${{color(rem)}}"></div></div>` +
             `<span class="pct" style="color:${{color(rem)}}">${{pctText(rem)}}</span></div>` +
-            `<div class="cd" data-cd="${{w.reset_at||""}}">${{cd(w.reset_at)}}</div></div>`;
+            `<div class="cd" data-cd="${{esc(w.reset_at||"")}}">${{cd(w.reset_at)}}</div></div>`;
         }}
       }}
       if (p.stale) html += `<div class="stale">⚠ ${{T.stale}} · ${{T.updated}}${{ago(p.fetched_at)}}</div>`;
@@ -374,9 +379,14 @@ class WebServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 path = urlparse(self.path).path.rstrip("/")
-                if path == f"/t/{token}":
+                # 按路径段鉴权，不解码 %2F，不接受 token 前缀或多余路径段。
+                parts = path.split("/")
+                authenticated = (len(parts) >= 3 and parts[:2] == ["", "t"]
+                                 and secrets.compare_digest(parts[2].encode("utf-8"),
+                                                            token.encode("utf-8")))
+                if authenticated and len(parts) == 3:
                     self._send(200, render_page(token).encode(), "text/html; charset=utf-8")
-                elif path == f"/t/{token}/api/quotas":
+                elif authenticated and parts[3:] == ["api", "quotas"]:
                     payload = json.dumps(views_to_payload(get_views()), ensure_ascii=False)
                     self._send(200, payload.encode(), "application/json; charset=utf-8")
                 else:
@@ -387,6 +397,12 @@ class WebServer:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'self'; script-src 'unsafe-inline' 'self'; "
+                                 "style-src 'unsafe-inline'; connect-src 'self'; "
+                                 "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(body)
 
