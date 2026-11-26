@@ -1,8 +1,9 @@
 """Kimi 用量 provider：`kimi web` 本地服务器 + /api/v1/oauth/usage。
 
-交互方式（2026-09-01）：
-- 不启动、不停止、不重启 Kimi Web；服务生命周期由 stupid 项目的
-  `kimi-code-web.service` 唯一负责。
+交互方式：
+- 不启动、不停止、不重启 Kimi Web；服务生命周期由当前系统账户的
+  `kimi-code-web.service` 唯一负责，独立于飞书机器人。
+- 账户登录凭据统一由 Kimi CLI 在 ~/.kimi-code 下维护，不复制到本项目。
 - 扫描 `~/.kimi-code/server/instances/*.json`，优先复用固定端口 58627
   且心跳新鲜的实例。
 - 每次请求读取 `~/.kimi-code/server.token`；HTTP 401 时重新读取并重试一次。
@@ -99,7 +100,11 @@ def parse_kimi_usage(payload: dict[str, Any], model: Optional[str] = None,
     """把 /api/v1/oauth/usage 的响应映射为 QuotaSnapshot。"""
     data = payload.get("data")
     if not isinstance(data, dict) or data.get("kind") != "ok":
-        raise KimiError(f"kimi 用量接口返回异常: kind={data.get('kind') if isinstance(data, dict) else data!r}")
+        message = str(data.get("message", "")).lower() if isinstance(data, dict) else ""
+        if "re-login required" in message or "unauthenticated" in message:
+            raise KimiError("Kimi 账户登录已失效；请在当前系统账户执行 kimi login，完成后刷新额度")
+        # 不透传接口错误正文，避免意外暴露凭据。
+        raise KimiError("Kimi 用量接口返回异常，请检查本账户 Kimi 登录及服务状态")
 
     primary = _window_from_entry(data.get("summary")) or QuotaWindow()
     limits = data.get("limits") or []
@@ -156,7 +161,7 @@ class KimiProvider:
         try:
             names = os.listdir(self._instance_dir)
         except OSError as exc:
-            raise KimiError("未发现 Kimi Web 实例；请检查 stupid 的 kimi-code-web.service") from exc
+            raise KimiError("未发现 Kimi Web 实例；请检查本账户的 kimi-code-web.service") from exc
         for name in names:
             if not name.endswith(".json"):
                 continue

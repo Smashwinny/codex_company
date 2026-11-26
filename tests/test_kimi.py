@@ -78,6 +78,12 @@ class TestParseKimiUsage:
         with pytest.raises(KimiError):
             parse_kimi_usage({"data": {"kind": "error"}}, now=NOW)
 
+    def test_rejected_login_has_actionable_safe_error(self):
+        with pytest.raises(KimiError, match="kimi login") as exc:
+            parse_kimi_usage({"data": {"kind": "error", "message":
+                'Stored token for "kimi-code" was rejected; re-login required. secret-value'}})
+        assert "secret-value" not in str(exc.value)
+
     def test_missing_data_raises(self):
         with pytest.raises(KimiError):
             parse_kimi_usage({}, now=NOW)
