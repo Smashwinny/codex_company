@@ -206,7 +206,7 @@ global.document={getElementById:id=>id==='app'?app:{},createElement:()=>({}),que
 global.setInterval=()=>{};global.fetch=async()=>({ok:false});
 '''
     result = subprocess.run(['node', '-e', harness+script+'\nrender('+json.dumps(data)+');console.log(JSON.stringify(cards));'],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True, encoding="utf-8", check=True)
     html = ''.join(c['innerHTML'] for c in json.loads(result.stdout))
     assert '<img' not in html
     assert '&lt;img' in html and '&quot;' in html and '&#39;' in html

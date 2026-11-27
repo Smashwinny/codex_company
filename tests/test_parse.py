@@ -326,6 +326,7 @@ class TestCodexBinOverride:
         good.parent.mkdir(parents=True)
         good.write_text("@echo off\n")
         good.chmod(0o755)  # POSIX 的 _usable 检查执行位
+        monkeypatch.setenv("PATH", str(good.parent))
         monkeypatch.setattr(app_server.shutil, "which", lambda _n: str(good))
         assert find_codex_bin() == str(good)
 
@@ -343,7 +344,10 @@ class TestCodexBinOverride:
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
         shim = tmp_path / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"
         shim.parent.mkdir(parents=True)
-        os.mkfifo(shim)  # FIFO：exists=True, isfile=False
+        shim.write_text("MZ")
+        original_isfile = os.path.isfile
+        monkeypatch.setattr(os.path, "isfile",
+                            lambda p: False if str(p) == str(shim) else original_isfile(p))
         assert find_codex_bin() == str(shim)
 
     def test_codex_bin_pointing_to_directory(self, monkeypatch, tmp_path):
@@ -409,7 +413,11 @@ class TestCodexBinBlacklist:
         from codex_quota.app_server import find_codex_bin
 
         monkeypatch.delenv("CODEX_BIN", raising=False)
-        monkeypatch.setattr("shutil.which", lambda _n: "/usr/bin/codex")
+        candidate = tmp_path / ("codex.exe" if sys.platform == "win32" else "codex")
+        candidate.write_text("placeholder")
+        candidate.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr("shutil.which", lambda _n: str(candidate))
         first = find_codex_bin()
         monkeypatch.setattr("shutil.which", lambda _n: None)
         assert find_codex_bin() == first  # 缓存，不重新发现

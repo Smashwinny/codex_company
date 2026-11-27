@@ -295,7 +295,6 @@ def test_windows_spawn_flags(fake_cli, monkeypatch):
     assert options["creationflags"] & grok.proc._CREATE_NEW_PROCESS_GROUP
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 独立进程组实测")
 def test_timeout_reaps_only_owned_child(monkeypatch):
     original_spawn = grok.proc.popen_external
     children = []
@@ -305,8 +304,9 @@ def test_timeout_reaps_only_owned_child(monkeypatch):
         children.append(child)
         return child
 
-    unrelated = original_spawn([sys.executable, "-c", "import time; time.sleep(60)"],
-                               start_new_session=True)
+    options = ({"creationflags": grok.proc._CREATE_NO_WINDOW}
+               if sys.platform == "win32" else {"start_new_session": True})
+    unrelated = original_spawn([sys.executable, "-c", "import time; time.sleep(60)"], **options)
     monkeypatch.setattr(grok, "find_grok_bin", lambda: "/fake/grok")
     monkeypatch.setattr(grok.proc, "popen_external", spawn)
     try:
@@ -316,8 +316,9 @@ def test_timeout_reaps_only_owned_child(monkeypatch):
         assert child.poll() is not None
         assert child.stdin.closed and child.stdout.closed
         assert unrelated.poll() is None
-        with pytest.raises(ProcessLookupError):
-            os.killpg(child.pid, 0)
+        if sys.platform != "win32":
+            with pytest.raises(ProcessLookupError):
+                os.killpg(child.pid, 0)
     finally:
         grok.proc.kill_tree(unrelated)
         unrelated.wait(timeout=3)

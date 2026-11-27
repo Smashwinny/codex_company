@@ -138,6 +138,7 @@ def test_assembly_platform_gate(tmp_path, monkeypatch, platform, expected):
     from codex_quota.providers import base
     cfg = tmp_path / "providers.toml"
     cfg.write_text('[providers.antigravity]\nenabled = true\n')
+    monkeypatch.setattr("shutil.which", lambda _: None)
     monkeypatch.setattr(base.sys, "platform", platform)
     monkeypatch.setenv("CODEX_QUOTA_PROVIDERS", "antigravity")
     assert bool(base.default_providers(str(cfg))) is expected
