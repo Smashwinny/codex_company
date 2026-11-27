@@ -47,14 +47,31 @@ class TestPosixLifecycle:
     def test_kill_tree_kills_group(self):
         """组长的孙进程也被带走（sh -c 派生子进程）。"""
         import os
+        import time
+
+        def _is_dead(pid: int) -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            # 容器/沙箱下 PID 1 可能不回收孤儿进程，已死子进程呈僵尸态(Z)，os.kill(pid, 0) 仍返回 0
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+                    stat = f.read()
+                state = stat.rsplit(")", 1)[1].split()[0]
+                return state in {"Z", "X"}
+            except OSError:
+                return True
 
         p = proc.spawn_detached(["sh", "-c", "sleep 30"], text=False)
         child = int(subprocess.check_output(
             ["pgrep", "-P", str(p.pid), "sleep"], text=True).strip())
         proc.kill_tree(p, timeout=1)
         assert p.poll() is not None
-        with pytest.raises(ProcessLookupError):
-            os.kill(child, 0)  # 孙进程已死
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and not _is_dead(child):
+            time.sleep(0.02)
+        assert _is_dead(child), f"孙进程 {child} 仍存活"
 
 
 class TestPidfile:

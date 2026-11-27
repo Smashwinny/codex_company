@@ -89,9 +89,35 @@ class TestSessionActive:
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         assert codex_session_active() is False
 
+    def test_prunes_old_date_directories(self, tmp_path, monkeypatch):
+        """大量历史日期目录时只看最新目录，不扫旧年份目录。"""
+        import codex_quota.fetcher as fetcher_mod
+
+        sessions = tmp_path / "sessions"
+        for year in ("2024", "2025", "2026"):
+            for month in ("01", "06", "11"):
+                d = sessions / year / month / "01"
+                d.mkdir(parents=True)
+                f = d / "rollout.jsonl"
+                f.write_text("{}")
+                old = time.time() - 3600
+                os.utime(f, (old, old))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+
+        scanned: list[str] = []
+        orig_scandir = os.scandir
+
+        def spy_scandir(path):
+            scanned.append(str(path))
+            return orig_scandir(path)
+
+        monkeypatch.setattr(fetcher_mod.os, "scandir", spy_scandir)
+        assert codex_session_active() is False
+        assert not any("2024" in p for p in scanned)
+
 
 class TestMultiProviderFetch:
-    """QuotaFetcher 聚合：单 provider 失败不影响其他。"""
+    """QuotaFetcher 聚合：单 provider 失败不影响其他，且并发执行。"""
 
     def test_partial_failure(self, qapp):
         pytest.importorskip("PyQt6")
@@ -118,6 +144,32 @@ class TestMultiProviderFetch:
         fetcher.failed.connect(lambda name, e: bad.append(name))
         fetcher.run()
         assert bad == ["codex"]
+
+    def test_providers_fetched_concurrently(self, qapp):
+        """两个 provider 必须同时进入 fetch() 才能通过 Barrier，证明不是串行。"""
+        import threading
+
+        pytest.importorskip("PyQt6")
+        from codex_quota.fetcher import QuotaFetcher
+
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        class BarrierProvider(FakeProvider):
+            def fetch(self):
+                barrier.wait()
+                return self._snapshot
+
+        providers = [
+            BarrierProvider("codex", "Codex", snapshot=codex_snapshot()),
+            BarrierProvider("kimi", "Kimi", snapshot=codex_snapshot()),
+        ]
+        fetcher = QuotaFetcher(providers)
+        ok, bad = [], []
+        fetcher.succeeded.connect(lambda name, s: ok.append(name))
+        fetcher.failed.connect(lambda name, e: bad.append((name, e)))
+        fetcher.run()
+        assert sorted(ok) == ["codex", "kimi"]
+        assert bad == []
 
 
 class FlakyProvider(FakeProvider):

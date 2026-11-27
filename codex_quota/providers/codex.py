@@ -6,6 +6,8 @@ from ..app_server import AppServerClient, QuotaSnapshot
 
 
 class CodexProvider:
+    color = "#3fb950"
+
     name = "codex"
     display_name = "Codex"
 

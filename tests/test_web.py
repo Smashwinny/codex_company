@@ -151,3 +151,82 @@ Network Destination        Netmask          Gateway       Interface  Metric
 
     def test_port_zero_auto_assign(self, server):
         assert server.port is not None and server.port > 0
+
+
+@pytest.mark.parametrize('path', ['/t/test-token', '/t/test-token/api/quotas', '/t/wrong'])
+def test_security_headers(server, path):
+    try:
+        response = urllib.request.urlopen(f'http://127.0.0.1:{server.port}'+path)
+    except urllib.error.HTTPError as exc:
+        response = exc
+    with response:
+        assert response.headers['Referrer-Policy'] == 'no-referrer'
+        assert response.headers['X-Content-Type-Options'] == 'nosniff'
+        csp = response.headers['Content-Security-Policy']
+        assert "connect-src 'self'" in csp and "script-src 'unsafe-inline' 'self'" in csp
+
+
+@pytest.mark.parametrize('path', [
+    '/t/test-token-extra', '/t/test-token%2Fapi/quotas',
+    '/t/test-token/extra/api/quotas', '/t/test-token//api/quotas',
+    '/t/%FF/api/quotas', '/t/test-token/api/quotas/extra',
+])
+def test_token_path_bypasses_rejected(server, path):
+    assert get(f'http://127.0.0.1:{server.port}'+path)[0] == 404
+
+
+def test_token_comparison_uses_digest(server, monkeypatch):
+    calls = []
+    original = web.secrets.compare_digest
+    def compare(a, b):
+        calls.append((a, b))
+        return original(a, b)
+    monkeypatch.setattr(web.secrets, 'compare_digest', compare)
+    assert get(f'http://127.0.0.1:{server.port}/t/test-token')[0] == 200
+    assert calls == [(b'test-token', b'test-token')]
+
+
+def test_render_escapes_untrusted_data():
+    import re
+    import shutil
+    import subprocess
+    if not shutil.which('node'):
+        pytest.skip('需要 Node 执行页面渲染回归')
+    script = re.search(r'<script>(.*?)</script>', web.render_page('unused'), re.S).group(1)
+    attack = '<img src=x onerror="alert(1)">&\' '
+    data = {'providers': [
+        {'name':'__proto__','display_name':attack,'plan':attack,'error':attack,'windows':[]},
+        {'name':'codex','display_name':attack,'windows':[
+            {'bucket':attack,'label':attack,'abs_text':attack,'abs_level':'__proto__'},
+            {'label':attack,'remaining':30,'reset_at':attack}]}]}
+    harness = '''
+const cards=[];
+const app={innerHTML:'',appendChild:c=>cards.push(c)};
+global.document={getElementById:id=>id==='app'?app:{},createElement:()=>({}),querySelectorAll:()=>[]};
+global.setInterval=()=>{};global.fetch=async()=>({ok:false});
+'''
+    result = subprocess.run(['node', '-e', harness+script+'\nrender('+json.dumps(data)+');console.log(JSON.stringify(cards));'],
+                            capture_output=True, text=True, encoding="utf-8", check=True)
+    html = ''.join(c['innerHTML'] for c in json.loads(result.stdout))
+    assert '<img' not in html
+    assert '&lt;img' in html and '&quot;' in html and '&#39;' in html
+    assert 'color:[object' not in html
+
+
+def test_thresholds_follow_settings_on_page_refresh(tmp_path):
+    from codex_quota.settings import Settings
+    settings = Settings(str(tmp_path / "settings.json"))
+    srv = WebServer(make_views, port=0, token="threshold-test", host="127.0.0.1",
+                    get_thresholds=lambda: {
+                        "warn": settings.get("color_warn_threshold"),
+                        "crit": settings.get("color_crit_threshold")})
+    srv.start()
+    try:
+        url = f"http://127.0.0.1:{srv.port}/t/threshold-test/"
+        assert "rem <= 10.0" in get(url)[1]
+        settings.set("color_warn_threshold", 50)
+        settings.set("color_crit_threshold", 20)
+        body = get(url)[1]
+        assert "rem <= 20.0" in body and "rem <= 50.0" in body
+    finally:
+        srv.stop()

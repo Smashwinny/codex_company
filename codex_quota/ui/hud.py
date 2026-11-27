@@ -17,6 +17,10 @@ from __future__ import annotations
 import datetime as dt
 import html
 import logging
+import os
+import shutil
+import subprocess
+import sys
 import time
 from typing import Optional
 
@@ -38,8 +42,16 @@ from ..fetcher import QuotaFetcher, RefreshScheduler
 from ..i18n import tr
 from ..model_info import ModelInfo, read_model_info
 from ..notify import ResetWatcher, notify_resets
+from ..providers.base import metadata_for
+from ..state import bucket_label
 from ..settings import Settings
-from ..state import ProviderView, StateStore, ViewState, default_cache_path
+from ..state import (
+    ProviderView,
+    StateStore,
+    ViewState,
+    default_cache_path,
+    key_excluded,
+)
 from .widgets import QuotaBar, abs_level_color, threshold_color
 
 REFRESH_INTERVAL_MS = 60_000   # 活跃期自动刷新
@@ -61,8 +73,20 @@ def _short(text: object, limit: int) -> str:
     s = str(text)
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
+
+def _active_workspace(wmctrl_output: str) -> Optional[int]:
+    """Parse the current EWMH desktop from ``wmctrl -d`` output."""
+    for line in wmctrl_output.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] == "*":
+            try:
+                return int(fields[0])
+            except ValueError:
+                return None
+    return None
+
 # provider 分区标识色
-PROVIDER_COLORS = {"codex": "#3fb950", "kimi": "#a371f7"}
+
 
 # 模型徽章：fast（Spark / fast tier）用实心橙 pill + ⚡；普通模型用灰描边 pill
 BADGE_FAST_STYLE = (
@@ -208,7 +232,7 @@ class FloatingHud(QWidget):
         for name, store in self._stores.items():
             store.load_cached()
             if store.state.snapshot is not None:
-                self._watcher.check(name, store.state.snapshot)
+                self._watcher.check(next(v for v in self._current_views() if v.name == name), store.state.snapshot)
         self._apply()
 
         self._refresh_timer = QTimer(self)
@@ -236,6 +260,12 @@ class FloatingHud(QWidget):
         self._refresh_btn.setToolTip(tr("立即刷新"))
         self._refresh_btn.setStyleSheet(f"color: {FG}; border: none; font-size: 14px;")
         self._refresh_btn.clicked.connect(self.refresh)
+        self._providers_btn = QToolButton()
+        self._providers_btn.setText("＋")
+        self._providers_btn.setToolTip(tr("添加额度来源"))
+        self._providers_btn.setAccessibleName(tr("添加额度来源"))
+        self._providers_btn.setStyleSheet(f"color: {FG}; border: none; font-size: 16px;")
+        self._providers_btn.clicked.connect(self.open_providers)
         self._close_btn = QToolButton()
         self._close_btn.setText("×")
         self._close_btn.setStyleSheet(f"color: {FG_DIM}; border: none; font-size: 14px;")
@@ -246,6 +276,7 @@ class FloatingHud(QWidget):
         title_bar.addWidget(self._title)
         title_bar.addWidget(self._model_badge)
         title_bar.addStretch(1)
+        title_bar.addWidget(self._providers_btn)
         title_bar.addWidget(self._refresh_btn)
         title_bar.addWidget(self._close_btn)
 
@@ -272,6 +303,10 @@ class FloatingHud(QWidget):
             w = item.widget()
             if w is not None:
                 w.deleteLater()
+
+    def open_providers(self) -> None:
+        from .providers_dialog import ProvidersDialog
+        ProvidersDialog(self, parent=self).exec()
 
     def reload_providers(self) -> None:
         """按最新 providers.toml 重建 provider 列表（管理对话框保存后调用）。
@@ -320,7 +355,12 @@ class FloatingHud(QWidget):
             self._scheduler.on_success()
         else:
             self._scheduler.on_failure()
-        self._refresh_timer.setInterval(self._scheduler.next_interval_ms())
+        interval = self._scheduler.next_interval_ms()
+        # 开启重置通知时，成功查询状态下即使 HUD 隐藏也最多 60s
+        # 就再检查一次；全 provider 失败时仍保留原有退避。
+        if self.notifier is not None and self._any_success:
+            interval = min(interval, 60_000)
+        self._refresh_timer.setInterval(interval)
         # fetcher 已 deleteLater，立刻清空引用——
         # 否则下次 refresh 会访问已删除的 C++ 对象导致崩溃
         self._fetcher = None
@@ -333,7 +373,8 @@ class FloatingHud(QWidget):
             logger.info("provider %s 已恢复", provider)
         display = next((p.display_name for p in self._providers if p.name == provider),
                        provider)
-        notify_resets(self.notifier, self._watcher, provider, display, snap,
+        notify_resets(self.notifier, self._watcher,
+                      next(v for v in self._current_views() if v.name == provider), display, snap,
                       frozenset(self._settings.get("notify_excludes") or []))
         self._apply()
 
@@ -343,8 +384,7 @@ class FloatingHud(QWidget):
 
     def _current_views(self) -> list[ProviderView]:
         return [
-            ProviderView(name=p.name, display_name=p.display_name,
-                         state=self._stores[p.name].state)
+            ProviderView.from_provider(p, self._stores[p.name].state)
             for p in self._providers
         ]
 
@@ -361,6 +401,12 @@ class FloatingHud(QWidget):
     def _apply_rebuild(self) -> None:
         self._clear_content()
         self._update_model_badge()  # 每次刷新重读 config.toml，改模型即时生效
+        # 显示内容开关（托盘菜单勾选）：隐藏的额度项不渲染
+        hidden = frozenset(self._settings.get("hud_hidden") or [])
+
+        def _hidden(limit, w) -> bool:
+            bucket = limit.limit_name or limit.limit_id
+            return key_excluded(f"{p.name}:{bucket}:{w.label}", hidden)
 
         for p in self._providers:
             st = self._stores[p.name].state
@@ -377,33 +423,34 @@ class FloatingHud(QWidget):
                 body.setStyleSheet(f"color: {FG_DIM};")
                 self._content.addWidget(body)
                 continue
+            view = ProviderView.from_provider(p, st)
             now_ts = snap.fetched_at
-            main = snap.primary_limit
-            if main is not None:
-                self._add_window_row(main.primary, now_ts)
-                if main.secondary is not None and not self._compact:
-                    self._add_window_row(main.secondary, now_ts)
-                if main.credits is not None and main.credits.has_credits and not self._compact:
-                    c = main.credits
+            for index, limit in enumerate(snap.limits):
+                if self._compact and index > 0 and not view.metadata.compact_all_buckets:
+                    continue
+                wins = [w for w in (limit.primary, None if self._compact else limit.secondary)
+                        if w is not None and not _hidden(limit, w)]
+                title = bucket_label(view, limit)
+                if wins and title:
+                    sep = QLabel(f"  ── {title} ──")
+                    sep.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
+                    self._content.addWidget(sep)
+                for w in wins:
+                    self._add_window_row(w, now_ts)
+                if (index == 0 and limit.credits is not None
+                        and limit.credits.has_credits and not self._compact):
+                    c = limit.credits
                     balance = tr("无限") if c.unlimited else (c.balance or "?")
                     lbl = QLabel("  " + tr("信用额度余额: {b}").format(b=balance))
                     lbl.setStyleSheet(f"color: {FG_DIM};")
                     self._content.addWidget(lbl)
-            if not self._compact:
-                for extra in snap.limits[1:]:
-                    sep = QLabel(f"  ── {extra.limit_name or extra.limit_id} ──")
-                    sep.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
-                    self._content.addWidget(sep)
-                    self._add_window_row(extra.primary, now_ts)
-                    if extra.secondary is not None:
-                        self._add_window_row(extra.secondary, now_ts)
             self._add_fresh_line(st)  # 每个分区自己的更新时间
 
         self._update_footer()
         self.adjustSize()
 
     def _add_provider_header(self, provider, st: ViewState) -> None:
-        color = PROVIDER_COLORS.get(provider.name, FG_DIM)
+        color = metadata_for(provider).color
         plan = ""
         if st.snapshot is not None and st.snapshot.plan_type:
             plan = f" · {st.snapshot.plan_type}"
@@ -493,6 +540,68 @@ class FloatingHud(QWidget):
         if (isinstance(pos, list) and len(pos) == 2
                 and all(isinstance(v, int) for v in pos)):
             self.move(pos[0], pos[1])
+
+    def show_and_activate(self) -> None:
+        """Restore a hidden HUD and make it reachable on the current desktop.
+
+        ``show()/raise_()`` alone does not move a Qt.Tool window from another
+        GNOME workspace.  That leaves a live process and a viewable X11 window
+        that the user cannot reach from the taskbar.  On Linux/X11, use the
+        optional wmctrl utility to move it to the active workspace; other
+        platforms retain the normal Qt behavior.
+        """
+        self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        QTimer.singleShot(0, self._move_to_active_workspace)
+
+    def _move_to_active_workspace(self) -> None:
+        if (not self.isVisible()
+                or not sys.platform.startswith("linux")
+                or not os.environ.get("DISPLAY")):
+            return
+        wmctrl = shutil.which("wmctrl")
+        if wmctrl is None:
+            return
+        try:
+            if self._settings.get("all_workspaces"):
+                active = -1  # EWMH: visible on every workspace.
+            else:
+                desktops = subprocess.run(
+                    [wmctrl, "-d"], check=False, capture_output=True,
+                    text=True, timeout=2)
+                active = _active_workspace(desktops.stdout)
+            if active is None:
+                return
+            window_id = hex(int(self.winId()))
+            if active != -1:
+                subprocess.run(
+                    [wmctrl, "-ir", window_id, "-b", "remove,sticky"],
+                    check=False, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=2)
+            subprocess.run(
+                [wmctrl, "-ir", window_id, "-t", str(active)],
+                check=False, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=2)
+            subprocess.run(
+                [wmctrl, "-ia", window_id], check=False,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=2)
+            if active == -1:
+                subprocess.run(
+                    [wmctrl, "-ir", window_id, "-b", "add,sticky"],
+                    check=False, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=2)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("恢复悬浮窗到当前工作区失败: %s", exc)
+
+    def set_all_workspaces(self, enabled: bool) -> None:
+        self._settings.set("all_workspaces", enabled)
+        if enabled:
+            self.show_and_activate()
+        elif self.isVisible():
+            self._move_to_active_workspace()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)

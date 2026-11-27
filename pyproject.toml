@@ -9,7 +9,7 @@ description = "跨平台 Codex 与多 provider 额度实时显示（CLI + 悬浮
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = []
+dependencies = ["certifi"]
 
 [project.optional-dependencies]
 gui = ["PyQt6>=6.5"]
@@ -24,3 +24,16 @@ include = ["codex_quota*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = [
+    "E402",  # 部分入口/测试需先设环境变量再 import
+    "E501",  # 中文文案和内联模板允许超长，先聚焦正确性与未使用导入
+    "E731",  # 允许少量短 lambda 回调
+]
