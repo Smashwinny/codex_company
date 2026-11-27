@@ -9,7 +9,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtTest import QTest
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QCheckBox, QPushButton
+from PyQt6.QtWidgets import QPushButton
 
 from codex_quota.settings import Settings
 from codex_quota.ui.wizard import SetupWizardDialog, should_show_wizard
@@ -51,14 +51,11 @@ class TestShouldShow:
 
 class TestWizard:
     def test_rows_rendered(self, wizard):
-        texts = [w.text() for w in wizard.findChildren(
-            QPushButton) if w.toolTip()]
         # codex 未登录 → 有"复制命令"按钮，tooltip 是修复命令
         assert any("codex login" in t for t in
                    [b.toolTip() for b in wizard.findChildren(QPushButton)])
 
     def test_checkboxes_from_settings(self, wizard, settings):
-        cbs = wizard.findChildren(QCheckBox)
         assert wizard._web_cb.isChecked() is False    # 新安装默认关闭
         assert wizard._notify_cb.isChecked() is False
         assert wizard._tunnel_cb.isChecked() is False

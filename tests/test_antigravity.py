@@ -1,5 +1,4 @@
 import pytest
-from types import SimpleNamespace
 from codex_quota.providers.antigravity import parse_status, AntigravityError
 from codex_quota.state import ViewState, ProviderView, window_keys
 from codex_quota.remote_cmd import handle_command
@@ -142,3 +141,12 @@ def test_assembly_platform_gate(tmp_path, monkeypatch, platform, expected):
     monkeypatch.setattr(base.sys, "platform", platform)
     monkeypatch.setenv("CODEX_QUOTA_PROVIDERS", "antigravity")
     assert bool(base.default_providers(str(cfg))) is expected
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_discovery_rejects_unsupported_platform_before_posix_calls(monkeypatch, platform):
+    from codex_quota.providers import antigravity
+    monkeypatch.setattr(antigravity.sys, "platform", platform)
+    monkeypatch.setattr(antigravity.subprocess, "run", lambda *a, **k: pytest.fail("不可运行 ss"))
+    with pytest.raises(AntigravityError, match="仅支持 Linux"):
+        list(antigravity.discover())

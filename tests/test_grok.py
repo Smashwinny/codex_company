@@ -153,11 +153,12 @@ def test_find_override_path_and_common_location(monkeypatch, tmp_path):
     assert grok.find_grok_bin() == "/path/grok"
     monkeypatch.setattr(grok.shutil, "which", lambda _: None)
     monkeypatch.setattr(grok.os.path, "expanduser", lambda path: str(tmp_path / path.removeprefix("~/")))
-    common = tmp_path / ".local/bin/grok"
+    common = tmp_path / ".local/bin" / ("grok.exe" if sys.platform == "win32" else "grok")
     common.parent.mkdir(parents=True)
     common.write_text("placeholder")
     common.chmod(0o600)
-    assert grok.find_grok_bin() is None
+    if sys.platform != "win32":
+        assert grok.find_grok_bin() is None
     common.chmod(0o700)
     assert grok.find_grok_bin() == str(common)
 

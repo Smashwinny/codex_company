@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 from codex_quota.app_server import QuotaWindow
 from codex_quota.remote_cmd import handle_command
@@ -40,7 +39,7 @@ def test_list_command_shows_states():
     s = _settings()
     body, _ = handle_command("列表", _views(), s)
     # 主限额两窗 + Spark 一窗，默认全开（图例行以 🔔 开头，排除表头图例）
-    assert sum(1 for l in body.splitlines() if l.startswith("🔔")) == 3
+    assert sum(1 for line in body.splitlines() if line.startswith("🔔")) == 3
     s.set("notify_excludes", ["codex:GPT-5.3-Codex-Spark:本周"])
     body, _ = handle_command("列表", _views(), s)
     assert "🔕 Codex · GPT-5.3-Codex-Spark · 本周" in body

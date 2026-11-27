@@ -16,12 +16,11 @@ from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from codex_quota.app_server import parse_rate_limits_response
 from codex_quota.state import StateStore
 from codex_quota.ui.hud import FloatingHud, _active_workspace, _countdown_text
 from codex_quota.ui.widgets import QuotaBar, threshold_color
 from tests.conftest import FakeProvider, codex_snapshot
-from tests.test_parse import NOW, REAL_RESPONSE
+from tests.test_parse import NOW
 
 
 def snap():
@@ -154,7 +153,7 @@ class TestHudSmoke:
 
     def test_long_error_does_not_stretch_window(self, hud):
         """长错误文本不得把窗口撑宽（页脚/内联错误都截断）。"""
-        from codex_quota.ui.hud import ERROR_MAX_CHARS, FOOTER_MAX_CHARS, MAX_WIDTH
+        from codex_quota.ui.hud import FOOTER_MAX_CHARS, MAX_WIDTH
 
         hud._stores["codex"].on_error("x" * 500)
         hud._apply()

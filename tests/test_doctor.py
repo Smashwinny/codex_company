@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from codex_quota.app_server import CodexNotFoundError
 from codex_quota import doctor

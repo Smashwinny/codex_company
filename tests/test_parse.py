@@ -129,7 +129,7 @@ class TestParseRealResponse:
     def test_by_limit_id_echo_is_skipped(self):
         # rateLimitsByLimitId 中与主 limitId 相同的回声条目不重复出现
         assert len(self.snap.limits) == 2
-        ids = [l.limit_id for l in self.snap.limits]
+        ids = [limit.limit_id for limit in self.snap.limits]
         assert ids == ["codex", "codex_bengalfox"]
 
     def test_additional_spark_bucket(self):
@@ -406,7 +406,6 @@ class TestCodexBinBlacklist:
         assert find_codex_bin() == str(good)     # 自动切到下一个候选
 
     def test_cache_returns_resolved(self, monkeypatch, tmp_path):
-        from codex_quota import app_server
         from codex_quota.app_server import find_codex_bin
 
         monkeypatch.delenv("CODEX_BIN", raising=False)

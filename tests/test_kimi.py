@@ -7,7 +7,6 @@ fixture 来自 2026-08-12 本机（kimi-code 0.35.0）对
 from __future__ import annotations
 
 import json
-import os
 import stat
 import threading
 import time

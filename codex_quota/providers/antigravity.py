@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import ssl
+import sys
 import subprocess
 import time
 import urllib.request
@@ -68,6 +69,8 @@ def parse_status(payload: dict[str, Any]) -> QuotaSnapshot:
 
 def discover() -> Iterator[tuple[int, str]]:
     """只发现当前账户 Antigravity 进程持有的回环监听端口。"""
+    if not sys.platform.startswith("linux"):
+        raise AntigravityError("Antigravity 本机额度查询目前仅支持 Linux")
     try:
         sockets = subprocess.run(
             ["ss", "-ltnp"], capture_output=True, text=True, timeout=3, check=True,

@@ -18,7 +18,6 @@ from codex_quota.ui.tray import (
     worst_remaining,
 )
 from tests.conftest import FakeProvider, codex_snapshot
-from tests.test_parse import NOW, REAL_RESPONSE
 
 
 def snap():

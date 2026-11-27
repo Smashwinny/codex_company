@@ -30,7 +30,7 @@ def test_window_keys_are_window_level():
     keys = [k for k, _ in window_keys([_view(snap=codex_snapshot())])]
     main_bucket = _main_bucket(codex_snapshot())
     assert f"codex:{main_bucket}:本周" in keys
-    assert f"codex:GPT-5.3-Codex-Spark:本周" in keys
+    assert "codex:GPT-5.3-Codex-Spark:本周" in keys
     assert all(k.count(":") == 2 for k in keys)  # provider:桶:窗口 三段式
 
 

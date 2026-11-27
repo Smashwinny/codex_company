@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import threading
 import time
-import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -260,7 +259,6 @@ class TestActualResetText:
         """构造"重置已发生 N 分钟"的快照：reset_at 指向下次重置。"""
         import time as _time
 
-        from codex_quota.app_server import QuotaWindow
 
         snap = snap_with(weekly_used=0)
         w = snap.primary_limit.primary

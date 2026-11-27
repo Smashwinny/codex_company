@@ -30,7 +30,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[test]"
-          pytest -q
+          python -m pytest -q
 
       - name: 安装 Inno Setup（choco 默认装到 Program Files (x86)，Find-Iscc 可自动发现）
         run: choco install innosetup -y --no-progress
