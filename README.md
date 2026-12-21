@@ -1,12 +1,15 @@
 # codex-quota
 
-Windows / Linux 桌面端 AI 编程工具额度实时监控（**Codex + Kimi**），悬浮窗 + 系统托盘。
+Windows / Linux 桌面端 AI 编程工具额度实时监控（Codex、Kimi、Grok 等），悬浮窗 + 系统托盘。
 
 - **Codex 数据源**：本地 `codex app-server` 的只读 JSON-RPC 方法 `account/rateLimits/read`，
-  不读取 `auth.json`、不接触登录凭证、网络零外发。
-- **Kimi 数据源**：本地 `kimi web` 服务器的只读接口 `GET /api/v1/oauth/usage`
-  （Bearer token 从其 stdout 解析，服务器随应用退出自动回收）。
-- **隐私**：所有数据仅保留在本机。
+  通过已登录的 Codex 客户端获取额度。
+- **Kimi 数据源**：复用本机已有 `kimi web` 的只读接口 `GET /api/v1/oauth/usage`。
+  本应用不启动、不停止、不重启 Kimi Web，也不会执行 `kimi login`；Ubuntu 上由
+  当前系统账户的 `kimi-code-web.service` 唯一负责生命周期，不依赖飞书机器人启动。
+- **隐私**：配置和快照保存在本机。启用手机访问或通知后，额度信息会通过所选服务传输。请妥善保管配置文件和访问链接。
+
+![六种悬浮窗主题（示例数据）](docs/quota-themes.png)
 
 > 设计调研与整体规划见 [DESIGN.md](DESIGN.md)。
 
@@ -25,7 +28,7 @@ Windows / Linux 桌面端 AI 编程工具额度实时监控（**Codex + Kimi**�
 ### 一键安装
 
 ```bash
-git clone https://github.com/Smashwinny/codex_company.git
+git clone --branch v0.3.0 https://github.com/Smashwinny/codex_company.git
 cd codex_company
 ./install.sh
 ```
@@ -43,13 +46,13 @@ cd codex_company
 2. 下载 `codex-quota-*-windows-x64-setup.exe`
 3. 双击安装，然后从开始菜单启动 **Codex Quota**
 
-安装包已内置 Python、PyQt6 和 cloudflared，不需要先配置 Python
+安装包已内置 Python、PyQt6、二维码生成和微信图片传输依赖以及 cloudflared，不需要先配置 Python
 环境；Codex CLI 仍需单独安装并完成 `codex login`。
 
 #### 从源码安装
 
 ```powershell
-git clone https://github.com/Smashwinny/codex_company.git
+git clone --branch v0.3.0 https://github.com/Smashwinny/codex_company.git
 cd codex_company
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
@@ -70,6 +73,8 @@ Run 键（托盘菜单勾选即可，免管理员）。配置在 `%APPDATA%\code
 
 已在运行时重复启动只会提示"已在运行"，不会开第二个实例。
 
+Kimi provider 扫描 `~/.kimi-code/server/instances/*.json`，使用120秒内的心跳并优先端口58627，随后按请求读取 `~/.kimi-code/server.token`。HTTP 401 时重新读取 token 并只重试一次；日志只记录端口、PID和HTTP状态，禁止输出 token。Linux 当前 owner 启动命令为 `/home/hulk/.kimi-code/bin/kimi web --no-open --port 58627`。
+
 **首次启动会弹出设置向导**：自动检测 Codex CLI（安装/登录）、Kimi、cloudflared，
 缺失项旁边直接给"复制命令"按钮，修好点"全部重新检测"即可，全程不用查文档。
 之后随时可从托盘菜单"初始设置 / 环境自检"重新打开。
@@ -87,7 +92,7 @@ Run 键（托盘菜单勾选即可，免管理员）。配置在 `%APPDATA%\code
 | **任意网络（4G/外出）** | `https://<随机>.trycloudflare.com/t/<token>/` | cloudflared 免费隧道，免 root 免注册，install.sh 自动下载 |
 | 同一局域网 | `http://<电脑IP>:8642/t/<token>/` | 不经过公网，延迟更低 |
 
-- 手机浏览器打开后"添加到主屏幕"，当 App 用；页面 30s 自动刷新
+- 手机浏览器打开后"添加到主屏幕"，当 App 用；页面在前台每 5 秒同步桌面快照，切到后台暂停，返回时立即同步。断线后保留上次数据并显示重试入口
 - **鉴权**：token 藏在 URL 里（无 token 一律 404），首启生成并持久化；别把完整 URL 分享出去
 - **隧道地址是临时的**：每次应用重启会变，以托盘菜单/日志里的当前地址为准
   （需要固定域名可接 Cloudflare 账号的 Named Tunnel，后续可加）
@@ -95,10 +100,10 @@ Run 键（托盘菜单勾选即可，免管理员）。配置在 `%APPDATA%\code
 
 ### 管理额度来源（providers）
 
-托盘菜单 → **管理额度来源**，无需编辑文件：
+悬浮窗标题栏 **＋（添加额度来源）**，或托盘菜单 → **管理额度来源 / Manage providers**，无需编辑文件：
 
-- **本地工具**（开关即可）：Codex、Kimi、Claude Code（自动读本地登录凭证）
-- **云端服务**（填 API key）：DeepSeek、OpenRouter——key 可填 `$环境变量` 引用，
+- **本地工具**（开关即可）：Codex、Kimi、Claude Code（自动读本地登录凭证）、Grok（由本机 CLI 管理登录）
+- **云端服务**（填 API key）：GLM (Z.ai)、DeepSeek、OpenRouter——key 可填 `$环境变量` 引用，
   点"测试连接"即时验证，保存即热重载（不用重启）
 - **手动余额**（免 key）：不想提供任何 key 时用——定期把网页上看到的余额
   手填进来，按余额型显示，"更新于 x 天前"的新鲜度会提醒你该更新了
@@ -109,6 +114,7 @@ Run 键（托盘菜单勾选即可，免管理员）。配置在 `%APPDATA%\code
 |------|----------|------|
 | Codex | 本地 `codex app-server` JSON-RPC | 5小时/本周窗口 % |
 | Kimi | 本地 `kimi web` `/api/v1/oauth/usage` | 5小时/本周窗口 % |
+| Grok | 本地 `grok agent stdio` 的 `_x.ai/billing` | 套餐用量 %、服务端周期与重置时间 |
 | Claude Code | `api.anthropic.com/api/oauth/usage`（本地 OAuth token） | 5小时/本周窗口 % |
 | DeepSeek | `api.deepseek.com/user/balance` | 余额 ¥xx |
 | OpenRouter | `openrouter.ai/api/v1/credits` | 已用 % + 余额 $xx |
@@ -117,6 +123,11 @@ Run 键（托盘菜单勾选即可，免管理员）。配置在 `%APPDATA%\code
 > 的 `~/.dsh/.credentials.yaml`**——装了 dsh 并配过 key 的话开箱即用，无需任何输入。
 
 配置文件为 `~/.config/codex-quota/providers.toml`（权限 600），也可手写：
+
+GLM (Z.ai) 使用国际版 Coding Plan 密钥，只读查询
+`https://api.z.ai/api/monitor/usage/quota/limit`，显示 5 小时、周与 MCP 月度额度。
+`https://api.z.ai/api/anthropic` 是模型调用入口，不用于查询额度；添加来源不会调用模型。
+托盘摘要刷新会复用菜单项，避免长期运行不断分配原生菜单编号。
 
 ```toml
 [providers.kimi]
@@ -133,17 +144,23 @@ enabled = true
 api_key = "$OPENROUTER_API_KEY"
 ```
 
-### 额度重置推送（ntfy）
+### 额度重置推送（ntfy、飞书、微信）
 
-任一限流窗口的剩余量**重置回 100%** 时，手机立刻收到推送：
+在托盘打开「手机通知（ntfy）订阅指引」。先在「ntfy 订阅与命令」查看主题，用手机 ntfy 订阅。
+「推送通道」里可同时勾选 ntfy、飞书私聊、微信 ClawBot。已有 ntfy 默认保持开启。点「扫码绑定」，用对应手机应用确认，再点「发送测试推送」核对手机、点「保存」。取消勾选保留绑定；移除只清除本机设置，需在手机端另行撤销授权。
 
-1. 手机装 **ntfy** App（Android/iOS，免费无需注册）
-2. 订阅本机主题（托盘菜单"复制 ntfy 通知主题"，或看日志里的 `手机通知:` 行）
-3. 完成。此后 Codex/Kimi 任一窗口重置回满即推送，只在跳变时触发、不重复骚扰
+- 飞书私聊和微信 ClawBot 支持「发送额度图」，也可分别勾选「重置时发长图」并保存。图片包含未隐藏的额度及余额，不截取桌面。图片只在内存生成，上传失败或重启补发时使用文字。飞书群机器人和 Server酱仍发送文字。
+- 飞书会创建个人应用并使用扫码人的身份标识投递私聊，请先检查授权范围。仅支持国内飞书，组织管理策略可能限制创建。
+- 微信扫码可能替换已有 ClawBot 绑定。绑定后请先给机器人发一条消息，长期不互动可能停推。建议保留 ntfy。发送前短暂查询机器人更新，只使用已绑定收件人的会话凭据，本机缓存会话凭据和同步游标，不保存聊天正文。
+- 取码和投递参考[飞书的配套工具](https://www.npmjs.com/package/@larksuite/openclaw-lark-tools)和[腾讯微信插件](https://github.com/Tencent/openclaw-weixin)的协议，平台变更可能影响可用性。「手动配置」仍可使用以下方式。
 
-- 检测原理：每次刷新对比剩余量，从 <99.5% 跳到 ≥99.5% 视为重置
-- 关闭：settings.json 设 `"notify_enabled": false`；换服务器：`ntfy_server`（可自建）
-- 主题即凭证，勿外传
+- [飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)填写群机器人 Webhook，建议使用私人群和关键词「额度」。暂不支持签名校验。
+- [Server酱 Turbo](https://sct.ftqq.com/docs/getting-started/sendkey/)绑定微信后填写 SCT 开头的 SendKey。注意服务商每日限额。
+- 配置以明文保存在本机 settings.json，勿分享凭据或订阅主题。额外通道只接收额度重置消息，群成员或中转服务能看到来源、额度和时间。网页访问链接、远程命令回复只走 ntfy。
+- 每个通道各自排队、发送和退避重试。重启后继续补发到原目标。服务端接收成功无法确认手机已弹出提醒。
+- 余量从低于 99.5% 恢复至该阈值时触发。错过满额采样时，若旧窗口到期、新周期已开始且余量上升，也会推送实际余量。排除项对所有通道生效。
+- 开启通知后，常规查询成功时下一轮最多等待 60 秒，已知重置点临近时提前安排复查。独立来源按各自频率刷新，断网、休眠或上游延迟仍会影响时效。
+- 设置 `notify_enabled` 为 false 关闭全部通道。可通过 `ntfy_server` 更换服务器。
 
 ### 只要 CLI（无 GUI 依赖）
 
@@ -172,8 +189,10 @@ python3 -m codex_quota --cli --json   # JSON（供脚本消费）
 - **缓存降级**：成功快照存 `~/.cache/codex-quota/last-good.json`（24h 有效）；
   启动即显示缓存，查询失败时展示陈旧数据并标注"数据陈旧"
 - **错误引导**：未安装 CLI / 未登录 / 超时分别给出可操作的提示
-- **中英双语**：跟随系统语言（`LANG`），`CODEX_QUOTA_LANG=zh|en` 可强制指定
-- 底部显示数据新鲜度（"更新于 x 前"），每 30s 重排倒计时
+- **悬浮窗主题**：点击滑杆按钮，在面板上方选择薄荷蓝、经典黑、极光、暖纸、紫藤或终端。切换立即生效并自动保存，手机页面与托盘告警颜色保持独立。
+- **连续选择额度**：点悬浮窗右上角滑杆按钮，或从托盘进入“显示内容 / 主模型显示 / 重置提醒”。各页可连续勾选、全选或全不选，立即自动保存，点“完成”关闭。
+- **三种界面语言**：面板右上角或托盘“语言 / Language”切换简体中文、English、日本語，手机网页下一次同步时跟随。未手动选择时读取 `CODEX_QUOTA_LANG=zh|en|ja` 或系统语言。
+- 每个来源的标题右侧显示数据新鲜度（"更新于 x 前"），每 30s 重排倒计时
 
 ### 系统托盘
 
@@ -239,3 +258,56 @@ Kimi（套餐: kimi-code/k3）
 ## License
 
 MIT
+
+
+### 手机远程指令
+
+向 ntfy 通知指引中的 **命令主题**（通知主题后加 `-cmd`）发送文本，
+电脑通过原通知主题回复。指令通道独立于 Cloudflare 隧道，电脑联网且程序运行时，
+即使仪表盘链接失效也能请求重连。
+
+- `url`：获取当前地址。
+- `urlrestartcmd`：手动重建公网隧道，完成后推送新地址，旧地址随之失效。
+  重复请求不会同时启动多个隧道；手动和自动重连合计 10 分钟最多 5 次。
+  新域名生效可能稍有延迟，重连失败会回复失败通知。
+- `列表`：同时查看各窗口的额度重置提醒状态和全部可用命令；
+  `help`：查看全部命令。输入无法识别的指令也会返回完整帮助。
+- `zai5 on` / `zai5 off`：开启 / 关闭 GLM 5 小时重置提醒。
+- `zai本周 on` / `zai本月 off`：按周 / 月窗口控制提醒。
+- `zai on` / `zai off`：开启 / 关闭 GLM 全部现有窗口提醒，`glm` 是 `zai` 的别名。
+- 不加 `on` / `off` 时切换状态，如 `zai5`；明确开关可以重复发送而不反转状态。
+
+这些开关只控制额度重置时的通知，不会重置平台额度。未取得额度数据的窗口不能操作。
+不增加公网健康轮询，仍保留原有的进程退出自动恢复；主机断网或程序退出时无法接收指令。
+
+
+### Kimi 账户凭据与独立运行
+
+Kimi 登录凭据由本账户的 Kimi CLI 统一维护在 `~/.kimi-code`，
+额度程序不另存一份，也不从飞书机器人读取 API Key。
+`server.token` 仅用于访问本机 Kimi Web；平台登录凭据由 Kimi 自身管理。
+飞书机器人恢复后也应继续复用同一账户服务，不另起 Kimi Web 或另存登录凭据。
+
+若提示“登录已失效”，在桌面登录账户下运行 `kimi login` 完成授权，再刷新额度。
+若没有 Kimi Web 实例，检查 `systemctl --user status kimi-code-web.service`；
+已安装该服务时可运行 `systemctl --user enable --now kimi-code-web.service`。
+此服务可独立运行，不需要启动飞书机器人。
+
+### Grok
+
+检测到官方 `grok` CLI 时自动加入；先在本机终端执行 `grok login`。
+本项目只调用 `grok agent stdio` 的 `_x.ai/billing`，认证由 CLI 管理，
+不读取登录凭据、不发起模型任务，每次查询结束即清理查询子进程。
+可用 `GROK_BIN` 指定可执行文件，或在“管理额度来源”中开关。
+显示服务端套餐用量，周期由起止时间计算（明确标记 weekly 时可回退周窗口）；
+缺失百分比会报错，未知重置时间不推算。这里不是 xAI Console API 余额，
+是否与 Grok Bot 共享额度以实际账户套餐为准。
+ntfy 支持 `grok本周 off`、`grokbot off` 等提醒开关；不会重置平台额度。
+
+### Gemini / Antigravity
+
+Linux 下自动检测本账户 `~/.gemini/antigravity`，读取运行中 Antigravity 的本机只读用户状态接口，按服务端共享分组显示周额度和5小时额度。需保持 Antigravity 启动并已登录；无需另填 Google API Key。可在管理额度来源中关闭。此处不是 Gemini 网页或 AI Studio 额度；不累加可能共享的模型额度。使用 `RetrieveUserQuotaSummary` 返回的窗口周期，不从逐模型接口猜测。展开显示两组各两行，折叠保留两组周额度。
+
+监控可先于 Antigravity 启动。检测到安装或已启用时，等待启动和登录期间每 5 秒自动探测，无需重启监控。Antigravity 每次查询完成后 5 秒再刷新（隐藏窗口时也保持），请求 `forceRefresh` 绕过本机服务缓存；其他来源保持原刷新频率。失败自动退避并标记旧数据。此为秒级轮询，上游记账延迟仍以服务端实际返回为准。
+
+ntfy：`ag on/off` 控制全部 Antigravity 提醒；`gemini本周 on`、`gemini5 off`、`agclaude本周 on`、`agclaude5 off` 按组和窗口控制。`列表` 同时显示四个开关和命令帮助。未返回重置时间时显示“重置时间未知”，不推算不存在的倒计时。

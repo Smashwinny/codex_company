@@ -77,7 +77,7 @@ def _render_window(w: QuotaWindow, now: float) -> str:
     if w.is_balance:
         return f"{w.label:<6} {w.abs_text or '?':>12}  {_abs_flag(w.abs_level)}"
     rem = w.remaining_percent
-    pct = "?" if rem is None else tr("剩 {p}%").format(p=f"{rem:.0f}")
+    pct = w.remaining_text
     countdown = _fmt_countdown(w.reset_in_seconds(now)) + _fmt_reset_at(w.reset_at)
     return f"{w.label:<6} {_bar(rem)} {pct:>6}  {_color_flag(rem)} {countdown}"
 

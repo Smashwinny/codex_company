@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -28,11 +29,13 @@ from ..i18n import tr
 from ..providers.config import load_providers_config, save_providers_config
 from ..providers.deepseek import DeepSeekProvider, read_dsh_api_key
 from ..providers.openrouter import OpenRouterProvider
+from ..providers.zai import ZaiProvider
 from ..state import StateStore
 from .theme import DIALOG_STYLE, FG_DIM, style_section
 
 # 密钥型 provider 声明：新增同类服务在此处加一行 + base.py 装配一行
 KEY_PROVIDER_SPECS = [
+    {"type": "zai", "label": "GLM (Z.ai)", "cls": ZaiProvider},
     {"type": "deepseek", "label": "DeepSeek", "cls": DeepSeekProvider},
     {"type": "openrouter", "label": "OpenRouter", "cls": OpenRouterProvider},
 ]
@@ -101,9 +104,7 @@ class KeyProviderRow(QFrame):
 
     def _on_ok(self, snap) -> None:
         w = snap.primary_limit.primary
-        text = w.abs_text or (
-            tr("剩 {p}%").format(p=f"{w.remaining_percent:.0f}")
-            if w.remaining_percent is not None else "?")
+        text = w.abs_text or w.remaining_text
         self.result.setStyleSheet("color: #3fb950;")
         self.result.setText(tr("✅ 连接成功：余额 {t}").format(t=text))
 
@@ -122,7 +123,16 @@ class ProvidersDialog(QDialog):
         self._hud = hud
 
         cfg = load_providers_config()
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { background: #0d1117; border: none; }")
+        content = QWidget()
+        content.setObjectName("providersContent")
+        content.setStyleSheet("QWidget#providersContent { background: #0d1117; }")
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(content)
 
         # --- 本地 provider 开关 ---
         local_label = QLabel(style_section(tr("本地工具")))
@@ -138,6 +148,14 @@ class ProvidersDialog(QDialog):
         lay.addWidget(self._codex_cb)
         lay.addWidget(self._kimi_cb)
         lay.addWidget(self._claude_cb)
+        self._grok_cb = QCheckBox(tr("Grok（本机 grok login）"))
+        self._grok_cb.setChecked(bool(cfg.get("grok", {}).get("enabled", True)))
+        lay.addWidget(self._grok_cb)
+        self._antigravity_cb = QCheckBox(tr("Gemini · Antigravity（本机登录，Linux）"))
+        import sys
+        self._antigravity_cb.setEnabled(sys.platform.startswith("linux"))
+        self._antigravity_cb.setChecked(bool(cfg.get("antigravity", {}).get("enabled", True)))
+        lay.addWidget(self._antigravity_cb)
 
         # --- 密钥型 provider ---
         sep = QFrame()
@@ -184,7 +202,7 @@ class ProvidersDialog(QDialog):
         self._manual_hint.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
         lay.addWidget(self._manual_hint)
         m_row = QHBoxLayout()
-        self._manual_name = QLineEdit(str(m.get("display_name") or "DeepSeek（手动）"))
+        self._manual_name = QLineEdit(str(m.get("display_name") or tr("DeepSeek（手动）")))
         self._manual_name.setPlaceholderText(tr("显示名称"))
         self._manual_amount = QLineEdit(
             "" if m.get("balance") is None else str(m.get("balance")))
@@ -219,8 +237,10 @@ class ProvidersDialog(QDialog):
         save.clicked.connect(self._save)
         btns.addWidget(cancel)
         btns.addWidget(save)
-        lay.addLayout(btns)
+        outer.addLayout(btns)
         self.adjustSize()
+        available = self.screen().availableGeometry()
+        self.resize(560, min(760, max(240, available.height() - 60)))
 
     # ---------- 保存 ----------
 
@@ -229,6 +249,9 @@ class ProvidersDialog(QDialog):
         cfg["codex"] = {"enabled": self._codex_cb.isChecked()}
         cfg["kimi"] = {"enabled": self._kimi_cb.isChecked()}
         cfg["claude"] = {"enabled": self._claude_cb.isChecked()}
+        cfg["grok"] = {"enabled": self._grok_cb.isChecked()}
+        if self._antigravity_cb.isEnabled():
+            cfg["antigravity"] = {"enabled": self._antigravity_cb.isChecked()}
         for spec in KEY_PROVIDER_SPECS:
             row = self._rows[spec["type"]]
             if row.cb.isChecked():
@@ -264,7 +287,7 @@ class ProvidersDialog(QDialog):
             cfg["manual"] = {
                 "type": "manual",
                 "enabled": True,
-                "display_name": self._manual_name.text().strip() or "手动余额",
+                "display_name": self._manual_name.text().strip() or tr("手动余额"),
                 "balance": balance,
                 "unit": self._manual_unit.currentText(),
                 "updated_at": updated_at,

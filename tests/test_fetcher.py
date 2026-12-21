@@ -89,9 +89,35 @@ class TestSessionActive:
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         assert codex_session_active() is False
 
+    def test_prunes_old_date_directories(self, tmp_path, monkeypatch):
+        """大量历史日期目录时只看最新目录，不扫旧年份目录。"""
+        import codex_quota.fetcher as fetcher_mod
+
+        sessions = tmp_path / "sessions"
+        for year in ("2024", "2025", "2026"):
+            for month in ("01", "06", "11"):
+                d = sessions / year / month / "01"
+                d.mkdir(parents=True)
+                f = d / "rollout.jsonl"
+                f.write_text("{}")
+                old = time.time() - 3600
+                os.utime(f, (old, old))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+
+        scanned: list[str] = []
+        orig_scandir = os.scandir
+
+        def spy_scandir(path):
+            scanned.append(str(path))
+            return orig_scandir(path)
+
+        monkeypatch.setattr(fetcher_mod.os, "scandir", spy_scandir)
+        assert codex_session_active() is False
+        assert not any("2024" in p for p in scanned)
+
 
 class TestMultiProviderFetch:
-    """QuotaFetcher 聚合：单 provider 失败不影响其他。"""
+    """QuotaFetcher 聚合：单 provider 失败不影响其他，且并发执行。"""
 
     def test_partial_failure(self, qapp):
         pytest.importorskip("PyQt6")
@@ -118,6 +144,32 @@ class TestMultiProviderFetch:
         fetcher.failed.connect(lambda name, e: bad.append(name))
         fetcher.run()
         assert bad == ["codex"]
+
+    def test_providers_fetched_concurrently(self, qapp):
+        """两个 provider 必须同时进入 fetch() 才能通过 Barrier，证明不是串行。"""
+        import threading
+
+        pytest.importorskip("PyQt6")
+        from codex_quota.fetcher import QuotaFetcher
+
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        class BarrierProvider(FakeProvider):
+            def fetch(self):
+                barrier.wait()
+                return self._snapshot
+
+        providers = [
+            BarrierProvider("codex", "Codex", snapshot=codex_snapshot()),
+            BarrierProvider("kimi", "Kimi", snapshot=codex_snapshot()),
+        ]
+        fetcher = QuotaFetcher(providers)
+        ok, bad = [], []
+        fetcher.succeeded.connect(lambda name, s: ok.append(name))
+        fetcher.failed.connect(lambda name, e: bad.append((name, e)))
+        fetcher.run()
+        assert sorted(ok) == ["codex", "kimi"]
+        assert bad == []
 
 
 class FlakyProvider(FakeProvider):
@@ -171,3 +223,66 @@ def qapp():
     from PyQt6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+def _wait_qt(predicate):
+    from PyQt6.QtTest import QTest
+    deadline = time.monotonic() + 3
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+def test_independent_poller_single_flight_and_stop(qapp):
+    import threading
+    from PyQt6.QtCore import QThread
+    from codex_quota.fetcher import ProviderPoller
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    class SlowProvider(FakeProvider):
+        def fetch(self):
+            calls.append(True)
+            entered.set()
+            assert release.wait(3)
+            return codex_snapshot()
+
+    poller = ProviderPoller(SlowProvider(), 5_000)
+    received = []
+    poller.succeeded.connect(lambda *a: received.append(QThread.currentThread()))
+    try:
+        poller.refresh()
+        assert entered.wait(2)
+        poller.refresh()
+        assert len(calls) == 1
+        release.set()
+        _wait_qt(lambda: poller._timer.isActive())
+        assert received == [qapp.thread()]
+        assert poller._timer.interval() == 5_000
+        poller.refresh()  # 手动刷新不等待定时器
+        _wait_qt(lambda: len(received) == 2 and poller._timer.isActive())
+        poller.stop()
+        poller.refresh()
+        assert not poller._timer.isActive()
+        assert len(calls) == 2
+    finally:
+        release.set()
+        poller.stop()
+        poller.deleteLater()
+
+
+def test_independent_poller_failure_backoff_and_recovery(qapp):
+    from codex_quota.fetcher import ProviderPoller
+    provider = FakeProvider(snapshot=codex_snapshot(), error="offline")
+    poller = ProviderPoller(provider, 5_000)
+    try:
+        for interval in (30_000, 60_000):
+            poller.refresh()
+            _wait_qt(lambda: poller._timer.isActive())
+            assert poller._timer.interval() == interval
+        provider._error = None
+        poller.refresh()
+        _wait_qt(lambda: poller._timer.isActive())
+        assert poller._timer.interval() == 5_000
+    finally:
+        poller.stop()
+        poller.deleteLater()

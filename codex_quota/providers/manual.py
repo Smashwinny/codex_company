@@ -38,6 +38,11 @@ class ManualProvider:
         self._unit = unit
         self._updated_at = updated_at
 
+    @property
+    def reuse_key(self) -> tuple[str, Optional[float], str, Optional[float]]:
+        """只有显示名、金额、单位和填写时间均不变时才复用实例。"""
+        return self.display_name, self._balance, self._unit, self._updated_at
+
     @classmethod
     def from_section(cls, section: dict[str, Any]) -> "ManualProvider":
         balance = section.get("balance")

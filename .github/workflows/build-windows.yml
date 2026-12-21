@@ -23,6 +23,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: 运行单元测试（通过后才打包）
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]"
+          python -m pytest -q
+
       - name: 安装 Inno Setup（choco 默认装到 Program Files (x86)，Find-Iscc 可自动发现）
         run: choco install innosetup -y --no-progress
 
@@ -41,7 +50,7 @@ jobs:
         if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
         run: |
           gh release delete latest-windows --yes --cleanup-tag 2>$null; if ($LASTEXITCODE -ne 0) { Write-Host "尚无旧 release，跳过删除" }
-          gh release create latest-windows packaging/windows/.build/output/*.exe --title "latest-windows（滚动最新构建）" --notes "每次推送自动覆盖更新。当前对应 commit: ${{ github.sha }}。此发布永远指向最新代码的安装包；正式版本见带版本号的 Release。"
+          gh release create latest-windows packaging/windows/.build/output/*.exe --target "${{ github.sha }}" --title "latest-windows（滚动最新构建）" --notes "每次推送自动覆盖更新。当前对应 commit: ${{ github.sha }}。此发布永远指向最新代码的安装包；正式版本见带版本号的 Release。"
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
