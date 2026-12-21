@@ -143,7 +143,9 @@ def _countdown_text(w: QuotaWindow, now_ts: float, *, classic: bool = False) -> 
     else:
         text = tr("{m} 分后重置").format(m=mins)
     if w.reset_at is not None:
-        t = dt.datetime.fromtimestamp(w.reset_at).astimezone()
+        # fromtimestamp 已按本地时区转换；Windows 对纪元附近的时间再次
+        # astimezone 会在内部尝试负时间戳，导致 EINVAL。
+        t = dt.datetime.fromtimestamp(w.reset_at)
         if classic:
             return text + f"（{t:%m-%d %H:%M}）"
         today = dt.datetime.fromtimestamp(now_ts).date()
@@ -213,8 +215,6 @@ class _WindowRow(QFrame):
             return
         rem = w.remaining_percent
         self.bar.show()
-        if not classic:
-            self.pct.setFixedWidth(71)
         self.bar.set_remaining(rem, stale=stale)
         if rem is None:
             self.pct.setText("?")
@@ -224,6 +224,14 @@ class _WindowRow(QFrame):
             color = self.theme.muted if stale else quota_ink(threshold_color(rem), self.theme)
             weight = "" if classic else "font-size: 12px; font-weight: bold;"
             self.pct.setStyleSheet(f"color: {color}; {weight}")
+        if not classic:
+            # 使用当地语言最宽的百分比预留整列，避免宽字体截断和数值变化时横跳。
+            self.pct.ensurePolished()
+            metrics = self.pct.fontMetrics()
+            samples = [tr("剩 {p}%").format(p=v) for v in ("100", ">99", "<1")]
+            width = max(metrics.horizontalAdvance(text) for text in samples + [self.pct.text()])
+            self.pct.setFixedWidth(max(71, width + 2))
+            self.bar.setMinimumWidth(60)
         self._stale = stale
         self.countdown.setVisible(show_countdown)
         if show_countdown:
@@ -806,6 +814,12 @@ class FloatingHud(QWidget):
         header.setText(f"<span title='{status}' style='color:{dot}'>●</span> "
                        f"<b>{html.escape(provider.display_name)}</b>"
                        f"<span style='color:{self.theme.muted};font-size:11px'>{html.escape(plan)}</span>")
+        if st.snapshot is not None and not st.stale and header.sizeHint().width() > available:
+            # 时间标签可在空格处折行，优先保证来源和套餐名可读。
+            label_width = max(68, HUD_WIDTH - 44 - layout.spacing() - header.sizeHint().width())
+            lbl.setWordWrap(True)
+            lbl.setMaximumWidth(label_width)
+            available = HUD_WIDTH - 44 - layout.spacing() - label_width
         if st.error or header.sizeHint().width() > available:
             header.setToolTip(st.error or html.escape(full))
         self._section_headers.append(header)
@@ -851,10 +865,19 @@ class FloatingHud(QWidget):
         self._title.ensurePolished()
         overhead = 24 + 4 * 26 + 6 * 3 if self.theme_id == "classic" else 22 + 24 + 4 * 27 + 7 * 4
         available = max(0, HUD_WIDTH - overhead - self._title.sizeHint().width())
-        self._model_badge.setMaximumWidth(available)
         self._model_badge.setText(_badge_html(info))
         self._model_badge.setToolTip(html.escape(info.display))
-        if self._model_badge.sizeHint().width() > available:
+        natural = self._model_badge.sizeHint().width()
+        # 一行排不下的普通型号可移至标题下方，超长自定义名称仍省略。
+        below = available < natural <= HUD_WIDTH - 24
+        if below and self._title_bar.indexOf(self._model_badge) != -1:
+            self._title_bar.removeWidget(self._model_badge)
+            self.layout().insertWidget(1, self._model_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        elif not below and self._title_bar.indexOf(self._model_badge) == -1:
+            self.layout().removeWidget(self._model_badge)
+            self._title_bar.insertWidget(2, self._model_badge)
+        self._model_badge.setMaximumWidth(natural if below else available)
+        if not below and natural > available:
             text = ("⚡ " if info.is_fast else "") + info.display
             short = self._model_badge.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(0, available - 18))
             self._model_badge.setText(html.escape(short))
