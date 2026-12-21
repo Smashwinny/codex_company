@@ -271,6 +271,17 @@ if ($smokeProcess.ExitCode -ne 0) {
     throw "Packaged executable smoke test failed with exit code $($smokeProcess.ExitCode)"
 }
 
+Write-Host "==> Verifying bundled QR, PNG and WeChat media dependencies"
+$smokeArgs.ArgumentList = @("--smoke-ui")
+$smokeProcess = Start-Process @smokeArgs
+if ($smokeProcess.ExitCode -ne 0) {
+    throw "Packaged UI smoke test failed with exit code $($smokeProcess.ExitCode)"
+}
+$actualVersion = (Get-Item -LiteralPath $applicationExe).VersionInfo.ProductVersion
+if ($actualVersion -ne $appVersion) {
+    throw "Executable version $actualVersion does not match $appVersion"
+}
+
 $iscc = Find-Iscc $IsccPath
 if ($null -eq $iscc) {
     throw @"

@@ -17,7 +17,7 @@ import os
 import time
 from typing import Optional
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
 from .app_server import codex_home
 
@@ -47,6 +47,8 @@ class QuotaFetcher(QThread):
                 break
             except Exception as exc:  # 兜底：任何意外都不能让线程裸崩
                 err = exc
+                if getattr(provider, "waiting_for_login", False):
+                    return provider.name, None, str(exc)  # 等待登录时不重复刷警告日志
                 if attempt == 1:
                     logger.info("provider %s 首次失败（%.1fs），同周期重试: %s",
                                 provider.name, time.monotonic() - t0, exc)
@@ -81,6 +83,75 @@ BUSY_MS = 30_000          # codex 会话活跃（正在写 session 日志）
 BACKOFF_BASE_MS = 30_000  # 失败退避起点
 BACKOFF_MAX_MS = 300_000  # 退避封顶
 SESSION_ACTIVE_WINDOW_S = 300  # sessions 目录 5 分钟内有写入视为活跃
+
+
+class ProviderPoller(QObject):
+    """独立周期查询：完成后计时、不重叠，失败退避，结果回到 Qt 主线程。"""
+
+    succeeded = pyqtSignal(str, object)
+    failed = pyqtSignal(str, str)
+    retired = pyqtSignal(object)
+
+    def __init__(self, provider, interval_ms: int, parent=None):
+        super().__init__(parent)
+        self._provider = provider
+        self._interval_ms = interval_ms
+        self._failures = 0
+        self._stopped = False
+        self._fetcher = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.refresh)
+
+    def refresh(self) -> None:
+        if self._stopped or self._fetcher is not None:
+            return
+        self._timer.stop()
+        worker = QuotaFetcher([self._provider], parent=self)
+        self._fetcher = worker
+        worker.succeeded.connect(self._success)
+        worker.failed.connect(self._failure)
+        worker.finished.connect(self._finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _success(self, name: str, snapshot: object) -> None:
+        if not self._stopped:
+            self._failures = 0
+            self.succeeded.emit(name, snapshot)
+
+    def _failure(self, name: str, error: str) -> None:
+        if not self._stopped:
+            if getattr(self._provider, "waiting_for_login", False):
+                self._failures = 0
+            else:
+                self._failures += 1
+            self.failed.emit(name, error)
+
+    def _finished(self) -> None:
+        self._fetcher = None
+        if self._stopped:
+            self.retired.emit(self)
+        else:
+            interval = self._interval_ms if not self._failures else min(
+                BACKOFF_BASE_MS * 2 ** min(self._failures - 1, 4), BACKOFF_MAX_MS)
+            self._timer.start(interval)
+
+    def retire(self) -> None:
+        """热重载时立即停止投递，等在途任务自然结束再通知界面释放来源。"""
+        self._stopped = True
+        self._timer.stop()
+        if self._fetcher is None:
+            self.retired.emit(self)
+
+    def stop(self) -> None:
+        """先停轮询并等待有超时约束的查询退出，再允许调用方释放 provider。"""
+        self._stopped = True
+        self._timer.stop()
+        if self._fetcher is not None:
+            self._fetcher.wait()
+
+
 _SESSION_SCAN_RECENT_DIRS = 2  # 每层最多下钻最新 2 个子目录（覆盖跨日/月/年边界）
 
 

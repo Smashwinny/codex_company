@@ -58,8 +58,8 @@ if [ ! -x "$ROOT/.venv/bin/python" ]; then
         python3 -m virtualenv .venv
     fi
 fi
-if ! "$ROOT/.venv/bin/python" -c "import PyQt6" 2>/dev/null; then
-    "$ROOT/.venv/bin/pip" install -q PyQt6
+if ! "$ROOT/.venv/bin/python" -c "import PyQt6, qrcode, cryptography" 2>/dev/null; then
+    "$ROOT/.venv/bin/pip" install -q PyQt6 "qrcode>=8,<9" "cryptography>=43"
 fi
 ok "PyQt6 $("$ROOT/.venv/bin/python" -c 'import PyQt6.QtCore as c; print(c.QT_VERSION_STR)')"
 

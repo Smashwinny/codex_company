@@ -70,6 +70,17 @@ class QuotaWindow:
         return max(0.0, 100.0 - self.used_percent)
 
     @property
+    def remaining_text(self) -> str:
+        """只在真正用尽或满额时显示 0% 或 100%。"""
+        from .i18n import tr
+
+        rem = self.remaining_percent
+        if rem is None:
+            return "?"
+        value = "<1" if 0 < rem < 1 else ">99" if 99 < rem < 100 else str(int(rem + 0.5))
+        return tr("剩 {p}%").format(p=value)
+
+    @property
     def abs_text(self) -> Optional[str]:
         """余额型展示文本：¥12.34 / $5.00 / 100 credits。"""
         if self.abs_remaining is None:

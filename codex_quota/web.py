@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
-from .i18n import tr
+from .i18n import language, tr
 from .state import ProviderView, bucket_label
 
 DEFAULT_PORT = 8642
@@ -160,10 +160,10 @@ def views_to_payload(views: list[ProviderView]) -> dict[str, Any]:
                         "abs_level": w.abs_level,
                     })
         providers.append(entry)
-    return {"server_time": time.time(), "providers": providers}
+    return {"server_time": time.time(), "providers": providers, "language": language()}
 
 
-_PAGE = """<!doctype html>
+_PAGE = r"""<!doctype html>
 <html lang="{lang}">
 <head>
 <meta charset="utf-8">
@@ -176,43 +176,81 @@ _PAGE = """<!doctype html>
   body {{ background: #0d1117; color: #e6edf3; font-family: system-ui, sans-serif;
          padding: 16px; max-width: 480px; margin: 0 auto; }}
   h1 {{ font-size: 18px; margin-bottom: 4px; }}
-  .sub {{ color: #8b949e; font-size: 12px; margin-bottom: 16px; }}
+  body {{ font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }}
+  .phead {{ display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px; }}
+  .phead .stamp {{ margin-left:auto; font-weight:400; }}
+  .provider.old .pct, .offline .pct {{ color:#a7b0bd !important; }}
+  .provider.old .fill, .offline .fill {{ background:#747e8b !important; }}
+  .offline .depleted {{ display:none; }}
+  .wrow {{ scroll-margin-block: 60px; }}
+  .depleted {{ color:#ff9996; font-size:11px; font-weight:600; }}
+  .timing {{ display:grid; grid-template-columns:52px 1fr; align-items:baseline; margin-top:4px; }}
+  .timing .cd {{ grid-column:2; }}
+  .depleted + .cd {{ color:#ffb9ba; }}
+  .offline .cd {{ color:#a7b0bd; }}
+  summary:focus-visible, button:focus-visible, a:focus-visible {{ outline:2px solid #79b8ff; outline-offset:3px; }}
   .provider {{ background: #161b22; border: 1px solid #30363d; border-radius: 12px;
               padding: 14px; margin-bottom: 12px; }}
   .phead {{ font-weight: 600; font-size: 14px; margin-bottom: 10px; }}
   .dot {{ font-size: 10px; vertical-align: 1px; }}
   .plan {{ color: #8b949e; font-weight: 400; font-size: 12px; }}
-  .bucket {{ color: #8b949e; font-size: 11px; margin: 8px 0 4px; }}
+  .bucket {{ color:#bccbda; font-weight:600; font-size:12px; margin:14px 0 4px; }}
   .wrow {{ margin: 10px 0; }}
   .wtop {{ display: flex; align-items: center; gap: 8px; }}
   .wlabel {{ font-weight: 600; font-size: 13px; width: 44px; flex: none; }}
   .track {{ flex: 1; height: 10px; background: #30363d; border-radius: 5px; overflow: hidden; }}
   .fill {{ height: 100%; border-radius: 5px; transition: width .4s; }}
   .pct {{ font-size: 13px; font-weight: 600; width: 64px; text-align: right; flex: none; }}
-  .cd {{ color: #8b949e; font-size: 11px; margin-top: 3px; padding-left: 52px; }}
+  .cd {{ color:#a7b0bd; font-size:12px; }}
   .err {{ color: #d29922; font-size: 12px; word-break: break-all; }}
-  .stale {{ color: #d29922; font-size: 11px; }}
-  footer {{ color: #8b949e; font-size: 11px; text-align: center; margin-top: 14px; }}
+  .wrow:last-child {{ margin-bottom: 0; }}
+  .sync {{ display: flex; align-items: center; justify-content: space-between; gap: 8px;
+           margin: 8px 0 14px; color: #adb7c4; font-size: 12px; }}
+  .stamp {{ color: #adb7c4; font-size: 12px; margin: 4px 0; }}
+  .stale {{ color: #f3b64c; }}
+  details {{ margin: 6px 0; overflow-wrap: anywhere; }}
+  summary {{ cursor: pointer; }}
+  button {{ min-height: 42px; flex: none; }}
   button {{ background: #21262d; color: #e6edf3; border: 1px solid #30363d;
            border-radius: 8px; padding: 6px 14px; font-size: 13px; }}
+  #next:not([hidden]) {{ display:grid; margin-bottom:14px;
+    border-radius:12px; background:#142944; color:#add6ff; text-decoration:none;
+    overflow-wrap:anywhere; font-size:12px; }}
+  #next strong {{ font-size:16px; color:#f4f8ff; }}
+  #next.exhausted:not([hidden]) {{ background:#382028; color:#ffb9ba; }}
+  #next a {{ color:inherit; text-decoration:none; }}
+  #next a:focus-visible {{ outline:2px solid #79b8ff; outline-offset:-3px; border-radius:10px; }}
+  #next-main {{ display:grid; gap:5px; padding:14px 16px; }}
+  #next-other:not([hidden]) {{ border-top:1px solid #ffffff26; margin:0 16px; min-height:44px;
+    display:flex; align-items:center; justify-content:space-between; gap:6px; color:#ebdce1; }}
+  #next-other::after {{ content:"›"; font-size:18px; }}
+  .wrow.highlight {{ outline:2px solid #79b8ff; outline-offset:4px; border-radius:4px; }}
 </style>
 </head>
 <body>
 <h1>{title}</h1>
-<div class="sub">{subtitle}</div>
-<div id="app"><p class="sub">{loading}</p></div>
-<footer><span id="fresh"></span> &nbsp; <button onclick="load()">{refresh}</button></footer>
+<div class="sync"><span id="fresh" role="status">{loading}</span>
+<button id="sync" onclick="load()">{refresh}</button></div>
+<div id="next" hidden><a id="next-main"></a><a id="next-other" hidden></a></div>
+<div id="app"></div>
 <script>
 const LANG = {lang_js};
 const T = {{
-  zh: {{left: "剩", reset_unknown: "重置时间未知", resetting: "即将重置",
+  zh: {{left: "剩", reset_unknown: "重置时间未知", resetting: "已到重置时间，等待确认", soon: "不到 1 分钟后重置", empty: "已耗尽",
        d: "天", h: "小时", m: "分后重置", suffix: "后重置",
        ago_s: "秒前", ago_m: "分钟前", ago_h: "小时前", updated: "更新于 ",
-       nodata: "无数据", stale: "数据陈旧"}},
-  en: {{left: "", reset_unknown: "reset unknown", resetting: "resetting soon",
+       nodata: "无数据", stale: "上次成功数据 · ", details: "查看失败原因",
+       synced: "已同步桌面 · ", failed: "同步失败", last: "上次同步 ", retry: "重试", sync: "同步最新数据"}},
+  ja: {{left: "残り", reset_unknown: "リセット時刻不明", resetting: "リセット時刻を過ぎました。確認中",
+       soon: "1分以内にリセット", empty: "使い切り",
+       ago_s: "秒前", ago_m: "分前", ago_h: "時間前", updated: "更新 ",
+       nodata: "データなし", stale: "前回の取得データ · ", details: "失敗の理由を表示",
+       synced: "デスクトップと同期 · ", failed: "同期失敗", last: "前回の同期 ", retry: "再試行", sync: "最新データを同期"}},
+  en: {{left: "", reset_unknown: "reset unknown", resetting: "Reset due · awaiting confirmation", soon: "Resets in under 1 min", empty: "Empty",
        d: "d", h: "h", m: "m", suffix: "",
        ago_s: "s ago", ago_m: "m ago", ago_h: "h ago", updated: "updated ",
-       nodata: "no data", stale: "stale"}}
+       nodata: "no data", stale: "Last good data · ", details: "Show error",
+       synced: "Desktop synced · ", failed: "Sync failed", last: "Last sync ", retry: "Retry", sync: "Sync data"}}
 }}[LANG];
 
 function color(rem) {{
@@ -224,24 +262,29 @@ function absColor(level) {{
 }}
 function pctText(rem) {{
   if (rem == null) return "?";
-  return LANG === "zh" ? "剩 " + Math.round(rem) + "%" : Math.round(rem) + "% left";
+  const value = rem > 0 && rem < 1 ? "<1" : rem > 99 && rem < 100 ? ">99" : Math.round(rem);
+  return LANG === "en" ? value + "% left" : T.left + " " + value + "%";
 }}
 function cd(resetAt) {{
-  if (!resetAt) return T.reset_unknown;
-  let s = Math.floor(resetAt - Date.now() / 1000);
+  if (!Number.isFinite(resetAt) || !resetAt) return T.reset_unknown;
+  let s = resetAt - Date.now() / 1000;
   if (s <= 0) return T.resetting;
   const d = Math.floor(s / 86400); s %= 86400;
   const h = Math.floor(s / 3600); const m = Math.floor(s % 3600 / 60);
   const date = new Date(resetAt * 1000);
   const mm = String(date.getMonth()+1).padStart(2,"0"), dd = String(date.getDate()).padStart(2,"0");
   const hm = String(date.getHours()).padStart(2,"0") + ":" + String(date.getMinutes()).padStart(2,"0");
-  let t;
-  if (LANG === "zh") {{
-    t = d ? `${{d}} 天 ${{h}} 小时后重置` : h ? `${{h}} 小时 ${{m}} 分后重置` : `${{m}} 分后重置`;
-    return t + `（${{mm}}-${{dd}} ${{hm}}）`;
+  const stamp = date.toDateString() === new Date().toDateString() ? hm : mm + "-" + dd + " " + hm;
+  let t = T.soon;
+  if (d || h || m) {{
+    if (LANG === "zh")
+      t = d ? `${{d}} 天 ${{h}} 小时后重置` : h ? `${{h}} 小时 ${{m}} 分后重置` : `${{m}} 分后重置`;
+    else if (LANG === "ja")
+      t = (d ? `${{d}}日${{h}}時間` : h ? `${{h}}時間${{m}}分` : `${{m}}分`) + "後にリセット";
+    else
+      t = d ? `resets in ${{d}}d ${{h}}h` : h ? `resets in ${{h}}h ${{m}}m` : `resets in ${{m}}m`;
   }}
-  t = d ? `resets in ${{d}}d ${{h}}h` : h ? `resets in ${{h}}h ${{m}}m` : `resets in ${{m}}m`;
-  return t + ` (${{mm}}-${{dd}} ${{hm}})`;
+  return t + " · " + stamp;
 }}
 function ago(ts) {{
   if (!ts) return T.nodata;
@@ -255,57 +298,184 @@ function esc(value) {{
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }}[ch]));
 }}
+// 已耗尽的窗口优先。同类按重置时间排序，旧数据不参与推荐。
+function nextReset(providers, now) {{
+  let best = null;
+  providers.forEach((p, i) => {{
+    if (p.stale || p.error) return;
+    p.windows.forEach((w, j) => {{
+      if (!Number.isFinite(w.remaining) || w.remaining < 0 || w.remaining > 100 || w.abs_text ||
+          !Number.isFinite(w.reset_at) || w.reset_at <= now) return;
+      const empty = w.remaining === 0;
+      if (!best || (empty && !best.empty) ||
+          (empty === best.empty && w.reset_at < best.w.reset_at)) {{
+        best = {{p, w, empty, id: 'quota-' + i + '-' + j}};
+      }}
+    }});
+  }});
+  return best;
+}}
+function renderNext(providers) {{
+  const card = document.getElementById("next");
+  const best = nextReset(providers, Date.now()/1000);
+  card.hidden = !best;
+  if (!best) return;
+  const {{p, w, empty, id}} = best;
+  const link = document.getElementById("next-main");
+  const alt = document.getElementById("next-other");
+  card.className = empty ? 'exhausted' : '';
+  const locate = target => event => {{
+    const row = document.getElementById(target);
+    if (!row || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    row.tabIndex = -1;
+    row.focus({{preventScroll:true}});
+    row.scrollIntoView({{block:'center'}});
+    row.classList.add('highlight');
+    clearTimeout(row.highlightTimer);
+    row.highlightTimer = setTimeout(() => row.classList.remove('highlight'), 1800);
+  }};
+  link.href = '#' + id;
+  link.onclick = locate(id);
+  const title = empty ? (LANG === 'zh' ? '额度已用尽' : LANG === 'ja' ? '利用枠を使い切りました' : 'Quota exhausted')
+                      : (LANG === 'zh' ? '最近重置' : LANG === 'ja' ? '次のリセット' : 'Next reset');
+  const name = [p.display_name, w.bucket, w.label].filter(Boolean).join(' · ');
+  link.innerHTML = '<span>' + title + '</span><strong>' + esc(name) +
+      '</strong><span>' + esc(cd(w.reset_at)) + '</span>';
+  // 仅展示同一来源、同一周期的其他池；任一关联窗口耗尽或未知则不推荐。
+  const now = Date.now()/1000;
+  const other = empty && w.bucket && w.label &&
+    p.windows.filter(x => x.bucket && x.bucket !== w.bucket && x.label === w.label &&
+      p.windows.every(y => y.bucket !== x.bucket || (!y.abs_text && Number.isFinite(y.remaining) &&
+        y.remaining > 0 && y.remaining <= 100 && (y.reset_at == null || y.reset_at > now))))
+    .sort((a, b) => b.remaining - a.remaining)[0];
+  if (!other && document.activeElement === alt) link.focus({{preventScroll:true}});
+  alt.hidden = !other;
+  if (other) {{
+    const target = 'quota-' + providers.indexOf(p) + '-' + p.windows.indexOf(other);
+    alt.href = '#' + target;
+    alt.onclick = locate(target);
+    const prefix = LANG === 'zh' ? '其他额度池' : LANG === 'ja' ? '他の利用枠' : 'Other pool';
+    alt.innerHTML = '<span>' + prefix + ' · ' + esc(other.bucket) + ' · ' +
+        esc(other.label) + ' ' + esc(pctText(other.remaining)) + '</span>';
+  }}
+}}
 function render(data) {{
+  renderNext(data.providers);
   const app = document.getElementById("app");
+  const focusedSource = document.activeElement?.closest?.("details")?.dataset.source;
+  const expanded = new Set(Array.from(document.querySelectorAll("details[open]"), el => el.dataset.source));
   app.innerHTML = "";
-  for (const p of data.providers) {{
-    const card = document.createElement("div"); card.className = "provider";
+  for (const [i, p] of data.providers.entries()) {{
+    const card = document.createElement("div"); card.className = p.stale ? "provider old" : "provider";
     const c = /^#[0-9a-f]{{6}}$/i.test(p.color || "") ? p.color : "#8b949e";
-    let html = `<div class="phead"><span class="dot" style="color:${{c}}">●</span> ` +
-               `${{esc(p.display_name)}} <span class="plan">${{esc(p.plan || "")}}</span></div>`;
+    const stamp = `<div class="stamp${{p.stale ? " stale" : ""}}">` +
+      `${{p.stale ? "⚠ " + T.stale : T.updated}}<span data-age="${{esc(p.fetched_at || "")}}">` +
+      `${{ago(p.fetched_at)}}</span></div>`;
+    let html = `<div class="phead"><span><span class="dot" style="color:${{c}}">●</span> ` +
+      `${{esc(p.display_name)}} <span class="plan">${{esc(p.plan || "")}}</span></span>` +
+      (p.windows.length && !p.stale ? stamp : "") + "</div>";
     if (!p.windows.length) {{
       html += `<div class="err">⚠ ${{esc(p.error || T.nodata)}}</div>`;
     }} else {{
+      if (p.stale) html += stamp;
+      if (p.stale && p.error) {{
+        html += `<details class="err" data-source="${{esc(p.name)}}" ${{expanded.has(p.name) ? "open" : ""}}>` +
+                `<summary>${{T.details}}</summary>${{esc(p.error)}}</details>`;
+      }}
       let bucket = null;
-      for (const w of p.windows) {{
+      for (const [j, w] of p.windows.entries()) {{
         if (w.bucket !== bucket) {{
           bucket = w.bucket;
-          if (bucket) html += `<div class="bucket">── ${{esc(bucket)}} ──</div>`;
+          if (bucket) html += `<div class="bucket">${{esc(bucket)}}</div>`;
         }}
         const rem = w.remaining;
         if (w.abs_text) {{
           // 余额型：无进度条，显示绝对余额
-          html += `<div class="wrow"><div class="wtop"><span class="wlabel">${{esc(w.label)}}</span>` +
+          html += `<div class="wrow" id="quota-${{i}}-${{j}}"><div class="wtop"><span class="wlabel">${{esc(w.label)}}</span>` +
             `<span class="pct" style="flex:1;color:${{absColor(w.abs_level)}}">${{esc(w.abs_text)}}</span></div></div>`;
         }} else {{
-          html += `<div class="wrow"><div class="wtop"><span class="wlabel">${{esc(w.label)}}</span>` +
+          html += `<div class="wrow" id="quota-${{i}}-${{j}}"><div class="wtop"><span class="wlabel">${{esc(w.label)}}</span>` +
             `<div class="track"><div class="fill" data-reset="${{esc(w.reset_at||"")}}" ` +
             `style="width:${{rem==null?0:Math.min(rem,100)}}%;background:${{color(rem)}}"></div></div>` +
-            `<span class="pct" style="color:${{color(rem)}}">${{pctText(rem)}}</span></div>` +
-            `<div class="cd" data-cd="${{esc(w.reset_at||"")}}">${{cd(w.reset_at)}}</div></div>`;
+            `<span class="pct" style="color:${{color(rem)}}">${{esc(pctText(rem))}}</span></div>` +
+            '<div class="timing">' +
+            (rem === 0 && !p.stale && (w.reset_at == null || w.reset_at > Date.now()/1000) ? `<span class="depleted">${{T.empty}}</span>` : "") +
+            `<div class="cd" data-cd="${{esc(w.reset_at||"")}}">${{cd(w.reset_at)}}</div></div></div>`;
         }}
       }}
-      if (p.stale) html += `<div class="stale">⚠ ${{T.stale}} · ${{T.updated}}${{ago(p.fetched_at)}}</div>`;
     }}
     card.innerHTML = html;
     app.appendChild(card);
   }}
-  document.getElementById("fresh").textContent =
-    T.updated + ago(Math.max(...data.providers.map(p => p.fetched_at || 0)));
+  if (!data.providers.length) app.textContent = T.nodata;
+  if (focusedSource) {{
+    for (const el of app.querySelectorAll("details")) {{
+      if (el.dataset.source === focusedSource) el.querySelector("summary").focus({{preventScroll:true}});
+    }}
+  }}
+}}
+let active = null, lastSync = null, offline = false;
+function updateStatus() {{
+  const status = document.getElementById("fresh");
+  if (!lastSync && !offline) return;
+  if (offline) document.getElementById("next").hidden = true;
+  document.getElementById("app").className = offline ? "offline" : "";
+  status.className = offline ? "stale" : "";
+  status.textContent = offline
+    ? "⚠ " + T.failed + (lastSync ? " · " + T.last + ago(lastSync) : "")
+    : T.synced + ago(lastSync);
+  document.getElementById("sync").textContent = offline ? T.retry : T.sync;
 }}
 async function load() {{
+  if (active || document.hidden) return;
+  const controller = new AbortController();
+  active = controller;
+  const button = document.getElementById("sync");
+  button.disabled = true;
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {{
-    const r = await fetch("api/quotas");
-    if (r.ok) render(await r.json());
-  }} catch (e) {{ /* 保持旧数据，下轮再试 */ }}
+    const endpoint = document.location.pathname.replace(/\/?$/, "/api/quotas");
+    const r = await fetch(endpoint, {{signal: controller.signal, cache: "no-store"}});
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (active !== controller) return;
+    if (data.language && data.language !== LANG) {{
+      document.location.reload();
+      return;
+    }}
+    render(data);
+    lastSync = Date.now()/1000;
+    offline = false;
+  }} catch (e) {{
+    if (active === controller) offline = true;
+  }} finally {{
+    clearTimeout(timeout);
+    if (active === controller) {{
+      active = null;
+      button.disabled = false;
+      updateStatus();
+    }}
+  }}
 }}
-setInterval(load, 30000);
+document.onvisibilitychange = () => {{
+  if (document.hidden) {{
+    if (active) active.abort();
+    active = null;
+  }} else load();
+}};
+setInterval(load, 5000);
 setInterval(() => {{
+  if (document.hidden) return;
+  updateStatus();
+  document.querySelectorAll("[data-age]").forEach(el => {{
+    el.textContent = ago(Number(el.dataset.age));
+  }});
   document.querySelectorAll("[data-cd]").forEach(el => {{
     const ts = parseFloat(el.dataset.cd);
     el.textContent = cd(ts || null);
   }});
-}}, 15000);
+}}, 5000);
 load();
 </script>
 </body>
@@ -321,14 +491,13 @@ def render_page(token: str, thresholds: Optional[dict[str, float]] = None) -> st
             raise ValueError("invalid thresholds")
     except (KeyError, TypeError, ValueError):
         warn, crit = THRESHOLDS["warn"], THRESHOLDS["crit"]
-    lang = "zh" if tr("本周") == "本周" else "en"  # 跟随服务进程语言
+    lang = language()  # 跟随服务进程语言
     return _PAGE.format(
         lang=lang,
         lang_js=json.dumps(lang),
         title=tr("⚡ 额度监控"),
-        subtitle="codex-quota · LAN",
         loading=tr("加载中…"),
-        refresh=tr("立即刷新"),
+        refresh=tr("同步最新数据"),
         warn=warn,
         crit=crit,
     )

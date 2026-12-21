@@ -1,7 +1,7 @@
 """额度重置通知：检测窗口重置并通过 ntfy 推送到手机。
 
 - ResetWatcher：盯住每个 (provider, 限额桶, 窗口) 的剩余量，
-  从 < 99.5% 跳到 ≥ 99.5%（即重置回满）时产生一次事件；只在跳变时触发，不重复
+  检测回满，或旧周期到期且新周期余量回升。
 - NtfyNotifier：POST https://ntfy.sh/<topic>，手机装 ntfy App 订阅同名主题即收。
   主题即凭证，自动生成并持久化在 settings.json
 - NtfyCommandListener：反向通道。订阅 <主题>-cmd 的 JSON 流，手机向该主题发 "url"
@@ -19,11 +19,12 @@ import time
 import urllib.request
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .app_server import QuotaSnapshot
 from .net import https_context
-from .state import key_excluded, ProviderView, ViewState, bucket_label
+from .state import key_excluded, ProviderView, ViewState, bucket_label, period_key, window_key
 from .sysdirs import cache_dir
 
 RESET_THRESHOLD = 99.5  # 剩余量跨过此线视为"重置回满"
@@ -32,49 +33,81 @@ OUTBOX_NAME = "notify-outbox.json"
 RETRY_DELAYS_S = (5, 15, 30, 60, 120, 300)
 
 
+@dataclass(frozen=True)
+class ResetEvent:
+    label: str
+    remaining: float
+
+
 class ResetWatcher:
     """跨刷新记住上次剩余量，检测"回满"跳变。首次见到某窗口不产生事件。"""
 
     def __init__(self, threshold: float = RESET_THRESHOLD):
         self._threshold = threshold
-        self._last: dict[tuple[str, str, str], float] = {}
+        self._reported: dict[tuple[str, str, str], float] = {}
+        self._last: dict[tuple[str, str, str], tuple[float, Optional[float]]] = {}
+
+    def forget_provider(self, name: str) -> None:
+        """新账号的第一次快照不能与旧账号比较，其他来源继续跟踪。"""
+        self._reported = {key: end for key, end in self._reported.items() if key[0] != name}
+        self._last = {key: value for key, value in self._last.items() if key[0] != name}
 
     def check(self, provider: str | ProviderView, snap: QuotaSnapshot,
               excludes: frozenset[str] = frozenset()) -> list[str]:
         """返回本次新发生的重置事件描述列表（多数时候为空）。
         excludes 排除的 "provider:桶:窗口"（或桶级前缀）不产生事件，
         但状态照常跟踪——重新勾选后不会因"排除期间刚好回满"补发假事件。"""
+        return [event.label for event in self.detect(provider, snap, excludes)]
+
+    def detect(self, provider: str | ProviderView, snap: QuotaSnapshot,
+               excludes: frozenset[str]) -> list[ResetEvent]:
         view = (ProviderView(provider.name, provider.display_name, ViewState(snapshot=snap), provider.metadata)
                 if isinstance(provider, ProviderView)
                 else ProviderView(provider, provider, ViewState(snapshot=snap)))
         provider = view.name
-        events: list[str] = []
+        events: list[ResetEvent] = []
         for limit in snap.limits:
             bucket = limit.limit_name or limit.limit_id
             for w in (limit.primary, limit.secondary):
                 if w is None or w.remaining_percent is None:
                     continue
-                key = (provider, bucket, w.label)
-                prev = self._last.get(key)
+                key = (provider, bucket, period_key(w.label))
+                prev, deadline = self._last.get(key, (None, None))
                 cur = w.remaining_percent
-                excluded = key_excluded(f"{provider}:{bucket}:{w.label}", excludes)
-                if (prev is not None and prev < self._threshold <= cur
-                        and not excluded):
+                excluded = key_excluded(window_key(provider, limit, w), excludes)
+                # 刚回满就开始使用时，两次采样间可能完全错过 100%。
+                # 必须同时看到旧窗口到期、新周期已开始且余量回升，避免时间微调误报。
+                rollover = (deadline is not None and w.reset_at is not None
+                            and w.window_minutes is not None and w.window_minutes > 0
+                            and deadline <= snap.fetched_at < w.reset_at
+                            and deadline - 60 <= w.reset_at - w.window_minutes * 60 <= snap.fetched_at + 60
+                            and prev is not None and cur > prev)
+                if (prev is not None and prev < self._threshold
+                        and (cur >= self._threshold or rollover)
+                        and (w.reset_at is None or self._reported.get(key) != w.reset_at)):
+                    if rollover and w.reset_at is not None:
+                        self._reported[key] = w.reset_at
+                    if excluded:
+                        self._last[key] = (cur, w.reset_at)
+                        continue
                     # 事件不含 provider（调用方知道是谁）；主限额不带桶名，
                     # 与托盘摘要/勾选标签的展示习惯一致
                     event = w.label if bucket_label(view, limit) is None \
                         else f"{bucket} · {w.label}"
-                    events.append(event)
-                self._last[key] = cur
+                    events.append(ResetEvent(event, cur))
+                self._last[key] = (cur, w.reset_at)
         return events
 
 
 class NtfyNotifier:
     """ntfy 发布端；重要通知可先持久入队后异步重试。"""
 
+    channel = "ntfy"
+
     def __init__(self, server: str = DEFAULT_NTFY_SERVER, topic: str = "",
                  timeout: float = 8.0, *, outbox_path: Optional[str] = None,
-                 retry_delays: tuple[float, ...] = RETRY_DELAYS_S):
+                 retry_delays: tuple[float, ...] = RETRY_DELAYS_S, reset_enabled: bool = True):
+        self.channels: tuple[NtfyNotifier, ...] = ()
         self.server = server.rstrip("/")
         self.topic = topic
         self.timeout = timeout
@@ -84,8 +117,17 @@ class NtfyNotifier:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._worker: Optional[threading.Thread] = None
-        if self._load_outbox():
+        self._images: dict[str, bytes] = {}
+        self.reset_enabled = reset_enabled
+        if reset_enabled and self._load_outbox():
             self._ensure_worker()  # 上次退出/休眠前未发出的事件继续补发
+
+    def set_reset_enabled(self, enabled: bool) -> None:
+        if self.reset_enabled != enabled:
+            self.reset_enabled = enabled
+            self._wake.set()
+            if enabled and self._load_outbox():
+                self._ensure_worker()
 
     @property
     def subscribe_url(self) -> str:
@@ -116,12 +158,12 @@ class NtfyNotifier:
                 return resp.status == 200
         except Exception as exc:
             logging.getLogger("codex_quota.notify").warning(
-                "ntfy 发送失败: %s", exc)
+                "ntfy 发送失败: %s", type(exc).__name__)
             return False
 
     def enqueue(self, key: str, title: str, body: str, *,
                 priority: str = "urgent", tags: str = "white_check_mark",
-                click: str = "", detected_at: Optional[float] = None) -> bool:
+                click: str = "", detected_at: Optional[float] = None, png: bytes | None = None) -> bool:
         """持久化后立即返回；后台发送失败会重试，不阻塞 Qt 主线程。"""
         if not self.topic:
             return False
@@ -143,16 +185,26 @@ class NtfyNotifier:
                 })
                 if not self._save_outbox(items):
                     return False
+                # 图片不落盘。仅首发时使用，重启补发和重试均回退文字。
+                if png:
+                    if len(self._images) >= 8:
+                        self._images.pop(next(iter(self._images)))
+                    self._images[items[-1]["id"]] = png
                 logging.getLogger("codex_quota.notify").info(
-                    "重置通知已入队 key=%s detected_at=%s", key,
+                    "重置通知已入队 channel=%s key=%s detected_at=%s", self.channel, key,
                     dt.datetime.fromtimestamp(detected).isoformat(timespec="seconds"))
         self._ensure_worker()
         self._wake.set()
         return True
 
-    def close(self) -> None:
+    def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+
+    def close(self) -> None:
+        self.stop()
+        for channel in self.channels:
+            channel.close()
         if self._worker is not None:
             self._worker.join(timeout=max(3.0, self.timeout + 1.0))
 
@@ -186,12 +238,16 @@ class NtfyNotifier:
                 return
             self._stop.clear()
             self._worker = threading.Thread(
-                target=self._run_outbox, daemon=True, name="ntfy-outbox")
+                target=self._run_outbox, daemon=True, name=f"{self.channel}-outbox")
             self._worker.start()
 
     def _run_outbox(self) -> None:
         log = logging.getLogger("codex_quota.notify")
         while not self._stop.is_set():
+            if not self.reset_enabled:
+                self._wake.wait(5)
+                self._wake.clear()
+                continue
             with self._outbox_lock:
                 items = self._load_outbox()
                 now = time.time()
@@ -204,11 +260,13 @@ class NtfyNotifier:
                 self._wake.clear()
                 continue
 
+            with self._outbox_lock:
+                png = self._images.pop(due.get("id"), None)
             ok = self.publish(
                 str(due.get("title", "codex-quota")), str(due.get("body", "")),
                 priority=str(due.get("priority", "urgent")),
                 tags=str(due.get("tags", "white_check_mark")),
-                click=str(due.get("click", "")))
+                click=str(due.get("click", "")), **({"png": png} if png else {}))
             with self._outbox_lock:
                 items = self._load_outbox()
                 current = next((item for item in items
@@ -219,7 +277,7 @@ class NtfyNotifier:
                     items.remove(current)
                     self._save_outbox(items)
                     delay = max(0.0, time.time() - float(current.get("detected_at", time.time())))
-                    log.info("重置通知已送达 ntfy key=%s delay=%.1fs attempts=%s",
+                    log.info("重置通知服务端已接收 channel=%s key=%s delay=%.1fs attempts=%s", self.channel,
                              current.get("key"), delay,
                              int(current.get("attempt", 0)) + 1)
                 else:
@@ -229,7 +287,7 @@ class NtfyNotifier:
                                                    len(self._retry_delays) - 1)]
                     current["next_try"] = time.time() + delay
                     self._save_outbox(items)
-                    log.warning("重置通知尚未送达 key=%s attempt=%d retry_in=%.0fs",
+                    log.warning("重置通知尚未送达 channel=%s key=%s attempt=%d retry_in=%.0fs", self.channel,
                                 current.get("key"), attempt, delay)
 
 
@@ -267,26 +325,42 @@ def _actual_reset_text(snap: QuotaSnapshot, event: str,
 
 def notify_resets(notifier: Optional[NtfyNotifier], watcher: ResetWatcher,
                   provider: str | ProviderView, display_name: str, snap: QuotaSnapshot,
-                  excludes: frozenset[str] = frozenset()) -> list[str]:
+                  excludes: frozenset[str] = frozenset(), *,
+                  render_image: Optional[Callable[[str], bytes]] = None) -> list[str]:
     """检测 + 推送；返回触发的事件列表（供日志/测试）。excludes 同 check。"""
-    events = watcher.check(provider, snap, excludes)
+    events = watcher.detect(provider, snap, excludes)
     provider = provider.name if isinstance(provider, ProviderView) else provider
     if notifier is not None:
-        for event in events:
+        for reset in events:
+            event = reset.label
             when = _actual_reset_text(snap, event)
             detail = f"{event} · 重置于 {when}" if when else event
             title = _ascii_title(display_name)
-            body = f"✅ {display_name} 额度已重置回 100%（{detail}）"
+            status = "已重置回 100%" if reset.remaining == 100 else f"已重置，当前剩余 {reset.remaining:g}%"
+            body = f"✅ {display_name} 额度{status}（{detail}）"
             actual = _actual_reset_epoch(snap, event)
-            key = f"{provider}:{event}:{int(actual or snap.fetched_at)}"
-            enqueue = getattr(notifier, "enqueue", None)
-            if callable(enqueue):
-                if not enqueue(key, title, body, detected_at=time.time()):
-                    # 磁盘只读/满等导致队列无法落盘时，仍尝试直接发送。
-                    notifier.publish(title, body)
-            else:  # 保持第三方/测试 notifier 的简单 publish 契约
-                notifier.publish(title, body)
-    return events
+            prefix, separator, label = event.rpartition(" · ")
+            key = f"{provider}:{prefix}{separator}{period_key(label)}:{int(actual or snap.fetched_at)}"
+            detected = time.time()
+            png = None
+            for target in (notifier, *getattr(notifier, "channels", ())):
+                if not getattr(target, "reset_enabled", True):
+                    continue
+                enqueue = getattr(target, "enqueue", None)
+                if callable(enqueue):
+                    options = {}
+                    if getattr(target, "use_images", False) and render_image:
+                        try:
+                            png = png or render_image(body)
+                            options["png"] = png
+                        except Exception:
+                            logging.getLogger("codex_quota.notify").warning("长图渲染失败，改用文字")
+                    if not enqueue(key, title, body, detected_at=detected, **options):
+                        # 落盘失败也不让慢网络阻塞下一通道或界面。
+                        threading.Thread(target=target.publish, args=(title, body), daemon=True).start()
+                else:
+                    target.publish(title, body)
+    return [event.label for event in events]
 
 
 def _actual_reset_epoch(snap: QuotaSnapshot, event: str) -> Optional[float]:

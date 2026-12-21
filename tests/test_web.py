@@ -67,7 +67,7 @@ class TestPage:
         assert "viewport" in body           # 移动端适配
         assert "额度监控" in body
         assert "api/quotas" in body         # 页面会轮询 JSON
-        assert "setInterval(load, 30000)" in body  # 30s 自动刷新
+        assert "setInterval(load, 5000)" in body  # 5s 自动刷新
 
 
 class TestApi:

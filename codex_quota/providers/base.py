@@ -29,6 +29,7 @@ class ProviderMetadata:
     command_groups: tuple[tuple[str, str], ...] = ()
     bare_command_groups: tuple[str, ...] = ()
     command_examples: tuple[str, ...] = ()
+    poll_interval_ms: int = 0  # > 0 时独立轮询，不等待其他 provider
 
 
 def metadata_for(provider: object) -> ProviderMetadata:
@@ -49,6 +50,7 @@ class Provider(Protocol):
     command_groups: tuple[tuple[str, str], ...] = ()
     bare_command_groups: tuple[str, ...] = ()
     command_examples: tuple[str, ...] = ()
+    poll_interval_ms: int = 0
 
     def fetch(self) -> QuotaSnapshot:
         """取一次用量快照。失败抛异常，由调度层兜底。"""
@@ -68,7 +70,7 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     from .openrouter import OpenRouterProvider
     from .zai import ZaiProvider
 
-    from .antigravity import AntigravityProvider
+    from .antigravity import AntigravityProvider, is_installed
 
     cfg = load_providers_config(config_path)
 
@@ -78,8 +80,8 @@ def default_providers(config_path: str | None = None) -> list[Provider]:
     providers: list[Provider] = []
     if enabled("codex"):
         providers.append(CodexProvider())
-    if sys.platform.startswith("linux") and enabled("antigravity") and (os.path.isdir(os.path.expanduser("~/.gemini/antigravity"))
-                                    or "antigravity" in cfg):
+    if (sys.platform.startswith("linux") and enabled("antigravity")
+            and ("antigravity" in cfg or is_installed())):
         providers.append(AntigravityProvider())
     # 本地凭证存在则自动启用；配置显式声明也加载（无凭证时显示引导错误）
     if enabled("claude") and (credentials_path() is not None

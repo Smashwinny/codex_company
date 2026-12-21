@@ -8,13 +8,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .app_server import QuotaSnapshot, RateLimit, snapshot_from_dict, snapshot_to_dict
+from .app_server import QuotaSnapshot, QuotaWindow, RateLimit, snapshot_from_dict, snapshot_to_dict
 from .sysdirs import cache_dir
 from .providers.base import ProviderMetadata, metadata_for
 
@@ -69,6 +71,32 @@ def limit_prefix(view: ProviderView, limit: RateLimit, separator: str = " · ") 
     return f"{view.display_name}{separator}{bucket}" if bucket else view.display_name
 
 
+# 旧设置把展示文案直接写入键。统一最后一段，不翻译来源和桶名。
+_PERIOD_NAMES = {
+    "Weekly": "本周", "今週": "本周", "Monthly": "本月", "今月": "本月",
+    "Balance": "余额", "残高": "余额", "?": "窗口", "期間": "窗口",
+}
+
+
+def period_key(label: str) -> str:
+    hours = re.fullmatch(r"(\d+)(?:-hour|時間)", label)
+    if hours:
+        return f"{hours[1]}小时"
+    return _PERIOD_NAMES.get(label, label)
+
+
+def window_key(provider: str, limit: RateLimit, w: QuotaWindow) -> str:
+    """稳定配置键；显示文案仍按当前语言生成。"""
+    return f"{provider}:{limit.limit_name or limit.limit_id}:{period_key(w.label)}"
+
+
+def _canonical_key(key: str) -> str:
+    prefix, _, label = key.rpartition(":")
+    if ":" not in prefix:  # 历史 provider 级和桶级开关，保留原样
+        return key
+    return f"{prefix}:{period_key(label)}"
+
+
 def window_keys(views: list[ProviderView]) -> list[tuple[str, str]]:
     """所有限流窗口的 (key, 展示标签)，key 形如 "codex:GPT-5.3-Codex-Spark:本周"。
 
@@ -81,20 +109,20 @@ def window_keys(views: list[ProviderView]) -> list[tuple[str, str]]:
         if snap is None:
             continue
         for limit in snap.limits:
-            bucket = limit.limit_name or limit.limit_id
             # 主限额不重复桶名（与托盘摘要行的展示习惯一致）
             prefix = limit_prefix(v, limit)
             for w in (limit.primary, limit.secondary):
                 if w is None:
                     continue
-                items.append((f"{v.name}:{bucket}:{w.label}",
+                items.append((window_key(v.name, limit, w),
                               f"{prefix} · {w.label}"))
     return items
 
 
 def key_excluded(key: str, excludes) -> bool:
     """排除匹配：窗口键完全相等，或被旧版桶级条目（"provider:桶"）前缀覆盖。"""
-    return any(key == ex or key.startswith(ex + ":") for ex in excludes)
+    key = _canonical_key(key)
+    return any(key == ex or key.startswith(ex + ":") for ex in map(_canonical_key, excludes))
 
 
 def toggle_window(excludes, key: str, all_keys: list[str]) -> set:
@@ -103,14 +131,15 @@ def toggle_window(excludes, key: str, all_keys: list[str]) -> set:
     被桶级前缀条目覆盖时，把该桶条目拆成兄弟窗口逐项排除（保持兄弟状态不变），
     再放开目标窗口——保证"只开这一个"语义精确。
     """
-    excludes = set(excludes)
+    key = _canonical_key(key)
+    excludes = set(map(_canonical_key, excludes))
     if key_excluded(key, excludes):
         for ex in list(excludes):
             if key == ex:
                 excludes.discard(ex)
             elif key.startswith(ex + ":"):
                 excludes.discard(ex)
-                for k2 in all_keys:
+                for k2 in map(_canonical_key, all_keys):
                     if k2.startswith(ex + ":") and k2 != key:
                         excludes.add(k2)
     else:
@@ -125,6 +154,20 @@ class StateStore:
         self.state = ViewState()
 
     # ---------- 磁盘缓存 ----------
+
+    def forget_provider(self, name: str) -> None:
+        """换账号或移除来源时仅清除本应用为该来源生成的缓存。"""
+        self._last_good = None
+        self.state = ViewState()
+        if (not name or "/" in name or "\\" in name
+                or self._cache_path != default_cache_path(name)):
+            return
+        try:
+            os.unlink(self._cache_path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logging.getLogger(__name__).warning("无法清理来源 %s 的旧缓存: %s", name, exc)
 
     def load_cached(self, now: Optional[float] = None) -> ViewState:
         """启动时调用：读入 24h 内的缓存快照并标记为陈旧。文件损坏/过期则忽略。"""

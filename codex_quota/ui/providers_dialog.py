@@ -104,9 +104,7 @@ class KeyProviderRow(QFrame):
 
     def _on_ok(self, snap) -> None:
         w = snap.primary_limit.primary
-        text = w.abs_text or (
-            tr("剩 {p}%").format(p=f"{w.remaining_percent:.0f}")
-            if w.remaining_percent is not None else "?")
+        text = w.abs_text or w.remaining_text
         self.result.setStyleSheet("color: #3fb950;")
         self.result.setText(tr("✅ 连接成功：余额 {t}").format(t=text))
 
@@ -153,7 +151,7 @@ class ProvidersDialog(QDialog):
         self._grok_cb = QCheckBox(tr("Grok（本机 grok login）"))
         self._grok_cb.setChecked(bool(cfg.get("grok", {}).get("enabled", True)))
         lay.addWidget(self._grok_cb)
-        self._antigravity_cb = QCheckBox("Gemini · Antigravity（本机登录，Linux）")
+        self._antigravity_cb = QCheckBox(tr("Gemini · Antigravity（本机登录，Linux）"))
         import sys
         self._antigravity_cb.setEnabled(sys.platform.startswith("linux"))
         self._antigravity_cb.setChecked(bool(cfg.get("antigravity", {}).get("enabled", True)))
@@ -204,7 +202,7 @@ class ProvidersDialog(QDialog):
         self._manual_hint.setStyleSheet(f"color: {FG_DIM}; font-size: 11px;")
         lay.addWidget(self._manual_hint)
         m_row = QHBoxLayout()
-        self._manual_name = QLineEdit(str(m.get("display_name") or "DeepSeek（手动）"))
+        self._manual_name = QLineEdit(str(m.get("display_name") or tr("DeepSeek（手动）")))
         self._manual_name.setPlaceholderText(tr("显示名称"))
         self._manual_amount = QLineEdit(
             "" if m.get("balance") is None else str(m.get("balance")))
@@ -289,7 +287,7 @@ class ProvidersDialog(QDialog):
             cfg["manual"] = {
                 "type": "manual",
                 "enabled": True,
-                "display_name": self._manual_name.text().strip() or "手动余额",
+                "display_name": self._manual_name.text().strip() or tr("手动余额"),
                 "balance": balance,
                 "unit": self._manual_unit.currentText(),
                 "updated_at": updated_at,

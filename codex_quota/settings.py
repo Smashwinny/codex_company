@@ -20,6 +20,8 @@ def default_settings_path() -> str:
 
 
 DEFAULTS: dict[str, Any] = {
+    "hud_theme": "mint",
+    "language": None,      # 未选择时按系统环境显示
     "opacity": 1.0,        # 窗口透明度 0.3–1.0
     "compact": False,      # 紧凑模式：只显示主限额行
     "all_workspaces": False,  # 在所有工作区显示；仍允许手动隐藏
@@ -30,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
     "tunnel_enabled": False,  # cloudflared 公网隧道（任意网络可访问）
     "notify_enabled": False,  # 额度重置回 100% 时推送手机通知（ntfy）
     "ntfy_server": "https://ntfy.sh",
+    "reset_channels": {},  # 可选飞书机器人与 Server酱，仅接收重置提醒
     "ntfy_topic": None,      # ntfy 订阅主题，首次运行生成后持久化（主题即凭证）
     "wizard_done": False,    # 首启向导是否已完成
     "codex_setup_snoozed": False,  # 客户选择暂不使用 Codex，不再强制弹向导
@@ -64,12 +67,16 @@ class Settings:
         with self._lock:
             return deepcopy(self._data.get(key, DEFAULTS.get(key)))
 
-    def set(self, key: str, value: Any) -> None:
+    def set(self, key: str, value: Any) -> bool:
         with self._lock:
+            previous = self._data.get(key)
             self._data[key] = deepcopy(value)
-            self._save()
+            if not self._save():
+                self._data[key] = previous
+                return False
+            return True
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
         with self._lock:
             try:
                 os.makedirs(os.path.dirname(self._path), exist_ok=True)
@@ -77,5 +84,6 @@ class Settings:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(self._data, f)
                 os.replace(tmp, self._path)
+                return True
             except OSError:
-                pass  # 设置写不进去只是丢偏好，不影响功能
+                return False

@@ -136,8 +136,7 @@ def _run_hud(args: list[str]) -> int:
     if swept:
         logging.getLogger("codex_quota").info("清理上轮遗留进程 %d 个", swept)
 
-    providers = default_providers()
-    hud = FloatingHud(providers)
+    hud = FloatingHud(default_providers())
     hud.restore_position()
     settings = hud._settings
     single.set_raise_callback(hud.show_and_activate)
@@ -206,6 +205,7 @@ def _run_hud(args: list[str]) -> int:
     new_ntfy_topic = False
     if settings.get("notify_enabled"):
         from .notify import NtfyNotifier
+        from .reset_channels import configure_channels
         from .web import generate_token
 
         topic = settings.get("ntfy_topic")
@@ -213,9 +213,11 @@ def _run_hud(args: list[str]) -> int:
             topic = "codex-quota-" + generate_token()[:12]
             settings.set("ntfy_topic", topic)
             new_ntfy_topic = True
-        hud.notifier = NtfyNotifier(server=settings.get("ntfy_server"), topic=topic)
-        print(f"手机通知: ntfy App 订阅主题 {topic}（{hud.notifier.subscribe_url}）",
-              file=sys.stderr)
+        channels = settings.get("reset_channels")
+        disabled = channels.get("disabled") if isinstance(channels, dict) else None
+        hud.notifier = NtfyNotifier(server=settings.get("ntfy_server"), topic=topic,
+                                    reset_enabled=not (isinstance(disabled, list) and "ntfy" in disabled))
+        configure_channels(hud.notifier, channels)
 
     # 启动即把访问地址推到 ntfy（隧道 URL 每次随机，不推就没法在手机上主动找到）；
     # 手机点通知直接打开网页。之后想再要地址可从托盘菜单"推送访问地址到手机"重发
@@ -245,7 +247,7 @@ def _run_hud(args: list[str]) -> int:
     if new_ntfy_topic and hud.notifier is not None:
         from .ui.notify_dialog import NotifyGuideDialog
 
-        NotifyGuideDialog(hud.notifier, parent=hud).exec()
+        NotifyGuideDialog(hud.notifier, parent=hud, first_run=True).exec()
 
     restart_url = None
 
@@ -338,9 +340,6 @@ def _run_hud(args: list[str]) -> int:
         cmd_listener = NtfyCommandListener(hud.notifier.server, cmd_topic,
                                            command_bridge.received.emit)
         cmd_listener.start()
-        print(f"手机远程命令: ntfy 向主题 {cmd_topic} 发送 "
-              f"url（要地址）/ urlrestartcmd（重连）/ 列表 / zai5 on 等（提醒开关）",
-              file=sys.stderr)
 
     # 优雅退出：SIGTERM/SIGINT → 正常退出事件循环，finally 回收子进程
     # （kimi web / cloudflared 都在独立进程组，主进程被杀不会连带，必须主动清理）
@@ -380,8 +379,7 @@ def _run_hud(args: list[str]) -> int:
             tunnel.stop()
         if web_server is not None:
             web_server.stop()
-        for p in providers:
-            p.close()  # 释放 kimi web 等保活进程
+        hud.shutdown_providers()
         # 子进程已全部回收，清掉 pidfile——正常退出的实例不留"孤儿"记录，
         # 下次启动 sweep 只会命中真正被强杀遗留的进程
         try:

@@ -9,10 +9,12 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import sys
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from typing import Any, Iterator
@@ -22,6 +24,13 @@ from ..app_server import QuotaSnapshot, QuotaWindow, RateLimit
 
 class AntigravityError(Exception):
     pass
+
+
+def is_installed() -> bool:
+    """首次登录前可能尚无用户目录，桌面自启也可能缺少 ~/.local/bin。"""
+    return (Path("~/.gemini/antigravity").expanduser().is_dir()
+            or shutil.which("antigravity") is not None
+            or os.access(os.path.expanduser("~/.local/bin/antigravity"), os.X_OK))
 
 
 def parse_status(payload: dict[str, Any]) -> QuotaSnapshot:
@@ -67,16 +76,28 @@ def parse_status(payload: dict[str, Any]) -> QuotaSnapshot:
                          plan_type=None, limits=limits)
 
 
+def _csrf_token(proc: Path, args: list[str]) -> str | None:
+    """兼容旧版启动参数与 2.38 的进程环境；令牌仅在内存使用。"""
+    for index, arg in enumerate(args):
+        if arg == "--csrf_token" and index + 1 < len(args) and args[index + 1]:
+            return args[index + 1]
+        if arg.startswith("--csrf_token=") and arg.partition("=")[2]:
+            return arg.partition("=")[2]
+    try:
+        for entry in (proc / "environ").read_bytes().split(b"\0"):
+            key, _, value = entry.partition(b"=")
+            if key == b"ANTIGRAVITY_SERVER_CSRF_TOKEN" and value:
+                return value.decode("utf-8")
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
 def discover() -> Iterator[tuple[int, str]]:
     """只发现当前账户 Antigravity 进程持有的回环监听端口。"""
     if not sys.platform.startswith("linux"):
         raise AntigravityError("Antigravity 本机额度查询目前仅支持 Linux")
-    try:
-        sockets = subprocess.run(
-            ["ss", "-ltnp"], capture_output=True, text=True, timeout=3, check=True,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        raise AntigravityError("无法发现 Antigravity 本机端口（需要 Linux ss 命令）") from None
+    sockets = None
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit():
             continue
@@ -87,7 +108,16 @@ def discover() -> Iterator[tuple[int, str]]:
             if exe.name != "language_server" or "antigravity" not in str(exe).lower():
                 continue
             args = (proc / "cmdline").read_bytes().decode().split("\0")
-            token = args[args.index("--csrf_token") + 1]
+            token = _csrf_token(proc, args)
+            if token is None:
+                continue
+            if sockets is None:
+                try:
+                    sockets = subprocess.run(
+                        ["ss", "-ltnp"], capture_output=True, text=True, timeout=3, check=True,
+                    ).stdout
+                except (OSError, subprocess.SubprocessError):
+                    raise AntigravityError("无法发现 Antigravity 本机端口（需要 Linux ss 命令）") from None
             for line in sockets.splitlines():
                 if re.search(r"pid=" + proc.name + r",", line):
                     match = re.search(r"127\.0\.0\.1:(\d+)", line)
@@ -102,6 +132,7 @@ class AntigravityProvider:
     display_name = "Antigravity"
     show_primary_bucket = True
     compact_all_buckets = True
+    poll_interval_ms = 5_000
     aliases = ("ag",)
     command_groups = (("gemini", "gemini"), ("claude", "3p"), ("gpt", "3p"))
     bare_command_groups = ("gemini",)
@@ -110,7 +141,7 @@ class AntigravityProvider:
 
     def __init__(self) -> None:
         self._endpoint: tuple[int, str] | None = None
-
+        self.waiting_for_login = False
 
     def _fetch_endpoint(self, endpoint: tuple[int, str]) -> QuotaSnapshot:
         # 仅本机自签名 HTTPS 关闭证书校验，不通过代理发送本机令牌。
@@ -125,7 +156,8 @@ class AntigravityProvider:
         req = urllib.request.Request(
             f"https://127.0.0.1:{port}/exa.language_server_pb."
             "LanguageServerService/RetrieveUserQuotaSummary",
-            data=b'{"request":{}}',
+            # 本机服务默认返回缓存；forceRefresh 是其正式请求字段。
+            data=b'{"request":{},"forceRefresh":true}',
             headers={"Content-Type": "application/json",
                      "X-Codeium-Csrf-Token": token},
         )
@@ -134,23 +166,33 @@ class AntigravityProvider:
 
     def fetch(self) -> QuotaSnapshot:
         # 缓存成功端点；服务重启/凭据轮换后重新发现，不缓存查询结果。
+        self.waiting_for_login = False
         failed = self._endpoint
         if failed is not None:
             try:
                 return self._fetch_endpoint(failed)
-            except (OSError, ValueError, AntigravityError):
+            except (OSError, ValueError, AntigravityError) as exc:
+                self.waiting_for_login = isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403)
                 self._endpoint = None
+        found = False
         for endpoint in discover():
+            found = True
             if endpoint == failed:
                 continue
             try:
                 snapshot = self._fetch_endpoint(endpoint)
+                self.waiting_for_login = False
                 self._endpoint = endpoint
                 return snapshot
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    self.waiting_for_login = True
             except (OSError, ValueError, AntigravityError):
                 continue
-        raise AntigravityError(
-            "无法读取 Antigravity 额度，请保持本账户 Antigravity 已启动并登录")
+        if not found:
+            self.waiting_for_login = True
+            raise AntigravityError("等待 Antigravity 启动并登录，将自动重试")
+        raise AntigravityError("暂时无法读取 Antigravity 额度，登录后将自动重试")
 
     def close(self) -> None:
         self._endpoint = None

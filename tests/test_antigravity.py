@@ -93,6 +93,7 @@ def test_fetch_uses_public_ssl_context_only_for_loopback(monkeypatch):
         class Client:
             def open(self, request, timeout):
                 captured.append(request.full_url)
+                assert json.loads(request.data) == {"request": {}, "forceRefresh": True}
                 return io.BytesIO(json.dumps(payload()).encode())
         return Client()
     monkeypatch.setattr(module, 'discover', lambda: iter([(12345, 'local-token')]))
@@ -151,3 +152,95 @@ def test_discovery_rejects_unsupported_platform_before_posix_calls(monkeypatch, 
     monkeypatch.setattr(antigravity.subprocess, "run", lambda *a, **k: pytest.fail("不可运行 ss"))
     with pytest.raises(AntigravityError, match="仅支持 Linux"):
         list(antigravity.discover())
+
+
+@pytest.mark.parametrize("args,environ,expected", [
+    (["--csrf_token", "old-test-token"], b"", "old-test-token"),
+    (["--csrf_token=old-test-token"], b"", "old-test-token"),
+    (["--standalone"], b"OTHER=x\0ANTIGRAVITY_SERVER_CSRF_TOKEN=new-test-token\0", "new-test-token"),
+    (["--csrf_token"], b"ANTIGRAVITY_SERVER_CSRF_TOKEN=new-test-token\0", "new-test-token"),
+    ([], b"ANTIGRAVITY_SERVER_CSRF_TOKEN=\0", None),
+    ([], b"OTHER_TOKEN=unrelated\0", None),
+    ([], b"ANTIGRAVITY_SERVER_CSRF_TOKEN=\xff\0", None),
+])
+def test_csrf_token_sources(tmp_path, args, environ, expected):
+    from codex_quota.providers.antigravity import _csrf_token
+    (tmp_path / "environ").write_bytes(environ)
+    assert _csrf_token(tmp_path, args) == expected
+
+
+def test_csrf_token_missing_environment(tmp_path):
+    from codex_quota.providers.antigravity import _csrf_token
+    assert _csrf_token(tmp_path, []) is None
+
+
+def test_discover_new_process_environment(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from codex_quota.providers import antigravity as module
+    # 用普通目录模拟 /proc，不依赖 Windows 上的符号链接或 POSIX 文件权限。
+    proc = tmp_path / "123"
+    proc.mkdir()
+    (proc / "cmdline").write_bytes(b"language_server\0--standalone\0")
+    (proc / "environ").write_bytes(b"ANTIGRAVITY_SERVER_CSRF_TOKEN=test-only\0")
+    original_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda p, *a, **kw:
+                        tmp_path / "antigravity" / "language_server" if p.name == "exe"
+                        else original_resolve(p, *a, **kw))
+    monkeypatch.setattr(module, "Path", lambda _: tmp_path)
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    monkeypatch.setattr(module.os, "getuid", lambda: proc.stat().st_uid, raising=False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=
+                        'LISTEN 0 4096 127.0.0.1:12345 0.0.0.0:* users:(("language_server",pid=123,fd=18))'))
+    assert list(module.discover()) == [(12345, "test-only")]
+
+
+def test_installed_before_first_login(tmp_path, monkeypatch):
+    from codex_quota.providers import base
+    monkeypatch.setenv("CODEX_QUOTA_PROVIDERS", "antigravity")
+    monkeypatch.setattr(base.sys, "platform", "linux")
+    monkeypatch.setattr("shutil.which", lambda name: "/bin/antigravity" if name == "antigravity" else None)
+    monkeypatch.setattr("pathlib.Path.is_dir", lambda _: False)
+    cfg = tmp_path / "providers.toml"
+    cfg.write_text("")
+    assert [p.name for p in base.default_providers(str(cfg))] == ["antigravity"]
+    cfg.write_text("[providers.antigravity]\nenabled = false\n")
+    assert not base.default_providers(str(cfg))
+
+
+def test_auto_discovery_after_start_and_login(qapp, monkeypatch):
+    from urllib.error import HTTPError
+    from codex_quota.providers import antigravity as module
+    from codex_quota.fetcher import ProviderPoller
+    from tests.test_fetcher import _wait_qt
+
+    endpoints = []
+    logged_in = False
+    provider = module.AntigravityProvider()
+    monkeypatch.setattr(module, "discover", lambda: iter(endpoints))
+
+    def query(endpoint):
+        if not logged_in:
+            raise HTTPError("local", 401, "login required", {}, None)
+        return parse_status(payload())
+
+    monkeypatch.setattr(provider, "_fetch_endpoint", query)
+    poller = ProviderPoller(provider, provider.poll_interval_ms)
+    snapshots = []
+    poller.succeeded.connect(lambda _, snap: snapshots.append(snap))
+    try:
+        poller.refresh()
+        _wait_qt(lambda: poller._timer.isActive())
+        assert poller._timer.interval() == 5000
+        endpoints.append((1234, "test-only"))
+        poller._timer.start(1)
+        _wait_qt(lambda: poller._timer.isActive() and poller._timer.interval() == 5000)
+        assert not snapshots
+        logged_in = True
+        poller._timer.start(1)
+        _wait_qt(lambda: bool(snapshots))
+        assert len(snapshots[0].limits) == 2
+        assert not provider.waiting_for_login
+    finally:
+        poller.stop()
+        poller.deleteLater()

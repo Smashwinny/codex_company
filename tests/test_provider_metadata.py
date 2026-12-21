@@ -25,6 +25,7 @@ def test_metadata_defaults_and_helpers():
     default = metadata_for(FakeProvider())
     assert default.color == "#8b949e" and default.aliases == ()
     assert not default.show_primary_bucket
+    assert default.poll_interval_ms == 0
     snap = codex_snapshot()
     view = ProviderView.from_provider(ExampleProvider(), ViewState(snapshot=snap))
     limit = snap.primary_limit

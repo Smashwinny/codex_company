@@ -223,3 +223,66 @@ def qapp():
     from PyQt6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+def _wait_qt(predicate):
+    from PyQt6.QtTest import QTest
+    deadline = time.monotonic() + 3
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+def test_independent_poller_single_flight_and_stop(qapp):
+    import threading
+    from PyQt6.QtCore import QThread
+    from codex_quota.fetcher import ProviderPoller
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    class SlowProvider(FakeProvider):
+        def fetch(self):
+            calls.append(True)
+            entered.set()
+            assert release.wait(3)
+            return codex_snapshot()
+
+    poller = ProviderPoller(SlowProvider(), 5_000)
+    received = []
+    poller.succeeded.connect(lambda *a: received.append(QThread.currentThread()))
+    try:
+        poller.refresh()
+        assert entered.wait(2)
+        poller.refresh()
+        assert len(calls) == 1
+        release.set()
+        _wait_qt(lambda: poller._timer.isActive())
+        assert received == [qapp.thread()]
+        assert poller._timer.interval() == 5_000
+        poller.refresh()  # 手动刷新不等待定时器
+        _wait_qt(lambda: len(received) == 2 and poller._timer.isActive())
+        poller.stop()
+        poller.refresh()
+        assert not poller._timer.isActive()
+        assert len(calls) == 2
+    finally:
+        release.set()
+        poller.stop()
+        poller.deleteLater()
+
+
+def test_independent_poller_failure_backoff_and_recovery(qapp):
+    from codex_quota.fetcher import ProviderPoller
+    provider = FakeProvider(snapshot=codex_snapshot(), error="offline")
+    poller = ProviderPoller(provider, 5_000)
+    try:
+        for interval in (30_000, 60_000):
+            poller.refresh()
+            _wait_qt(lambda: poller._timer.isActive())
+            assert poller._timer.interval() == interval
+        provider._error = None
+        poller.refresh()
+        _wait_qt(lambda: poller._timer.isActive())
+        assert poller._timer.interval() == 5_000
+    finally:
+        poller.stop()
+        poller.deleteLater()

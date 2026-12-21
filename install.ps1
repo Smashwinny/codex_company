@@ -61,9 +61,9 @@ if (-not (Test-Path $venvPy)) {
     if ($LASTEXITCODE -ne 0) { Write-Host "错误：venv 创建失败" -ForegroundColor Red; exit 1 }
 }
 # 真 import 探测（find_spec 只查文件存在，DLL 损坏/缺 VC++ 运行库会漏判）
-& $venvPy -c "import PyQt6" 2>$null
+& $venvPy -c "import PyQt6, qrcode, cryptography" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    & $venvPy -m pip install -q PyQt6
+    & $venvPy -m pip install -q PyQt6 "qrcode>=8,<9" "cryptography>=43"
     if ($LASTEXITCODE -ne 0) { Write-Host "错误：PyQt6 安装失败" -ForegroundColor Red; exit 1 }
 }
 $qtVer = & $venvPy -c "import PyQt6.QtCore as c; print(c.QT_VERSION_STR)"

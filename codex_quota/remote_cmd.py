@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
-from .state import ProviderView, key_excluded, toggle_window, window_keys, limit_prefix
+from .state import ProviderView, key_excluded, toggle_window, window_keys, limit_prefix, period_key, window_key
 
 _WORD_RE = re.compile(r"[a-z0-9一-鿿]+")
 
@@ -53,8 +53,7 @@ def _match_groups(text: str, view: ProviderView) -> list[tuple[str, str]] | None
         for w in (limit.primary, limit.secondary):
             if w is None or periods[rest] is not None and w.window_minutes != periods[rest]:
                 continue
-            bucket = limit.limit_name or limit.limit_id
-            result.append((f"{view.name}:{bucket}:{w.label}",
+            result.append((window_key(view.name, limit, w),
                            f"{limit_prefix(view, limit)} · {w.label}"))
     return result
 
@@ -66,6 +65,14 @@ def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]
     或桶名片段（≥4 字符的词，如 spark）单独命中 → 该桶全部窗口。
     """
     ntext = _norm(text)
+    # 远程设备的输入语言可以与桌面语言不同。
+    for suffix, period in (("weekly", "本周"), ("今週", "本周"),
+                           ("monthly", "本月"), ("今月", "本月"),
+                           ("balance", "余额"), ("残高", "余额")):
+        if ntext.endswith(suffix):
+            ntext = ntext[:-len(suffix)] + period
+            break
+    ntext = re.sub(r"(\d+)(?:hour|時間)$", r"\1小时", ntext)
     for view in views:
         grouped = _match_groups(ntext, view)
         if grouped is not None:
@@ -91,11 +98,11 @@ def _match_windows(text: str, views: list[ProviderView]) -> list[tuple[str, str]
                 if w is None:
                     continue
                 digits = "".join(ch for ch in w.label if ch.isdigit())
-                label_hit = (_norm(w.label) in ntext
+                label_hit = (_norm(period_key(w.label)) in ntext
                              or bool(digits) and digits in ntext)
                 if (provider_hit and (label_hit or provider_all)) or bucket_hit:
                     prefix = limit_prefix(v, limit)
-                    matches.append((f"{v.name}:{bucket}:{w.label}",
+                    matches.append((window_key(v.name, limit, w),
                                     f"{prefix} · {w.label}"))
     return matches
 

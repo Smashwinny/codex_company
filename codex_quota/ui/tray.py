@@ -15,8 +15,9 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
 from .. import __version__, autostart
-from ..i18n import tr
-from ..state import ProviderView, StateStore, key_excluded, toggle_window, window_keys, limit_prefix
+from ..i18n import language, tr
+from .display_dialog import LANGUAGES
+from ..state import ProviderView, StateStore, key_excluded, window_key, limit_prefix
 from .widgets import COLOR_UNKNOWN, threshold_color
 
 ICON_SIZE = 64  # 绘制大尺寸让系统自行缩放，保证 HiDPI 清晰
@@ -36,46 +37,6 @@ def make_dot_icon(color: QColor, size: int = ICON_SIZE) -> QIcon:
     return QIcon(pm)
 
 
-class ChecklistMenu:
-    """持久勾选项子菜单：只增量同步，绝不 clear() 重建——aboutToShow 里
-    clear() 重建会取消子菜单弹出（表现为"点不开"），菜单开着时重建又会
-    把菜单收掉。新桶补建勾选项、消失的桶隐藏、勾选状态对齐配置。"""
-
-    def __init__(self, title: str, hint_text: str, parent: QObject,
-                 on_toggle) -> None:
-        self.menu = QMenu(title)
-        hint = QAction(hint_text, parent)
-        hint.setEnabled(False)
-        self.menu.addAction(hint)
-        self._empty = QAction(tr("（暂无数据）"), parent)
-        self._empty.setEnabled(False)
-        self.menu.addAction(self._empty)
-        self.menu.addSeparator()
-        self._parent = parent
-        self._on_toggle = on_toggle
-        self._actions: dict[str, QAction] = {}  # key → 持久勾选项
-
-    def sync(self, items: list[tuple[str, str]], excludes: set[str]) -> None:
-        self._empty.setVisible(not items)
-        seen = set()
-        for key, label in items:
-            seen.add(key)
-            a = self._actions.get(key)
-            if a is None:
-                a = QAction(label, self._parent)
-                a.setCheckable(True)
-                a.setToolTip(key)
-                a.triggered.connect(
-                    lambda _=False, k=key: self._on_toggle(k))
-                self.menu.addAction(a)
-                self._actions[key] = a
-            a.setVisible(True)
-            a.setChecked(not key_excluded(key, excludes))
-        for key, a in self._actions.items():
-            if key not in seen:
-                a.setVisible(False)
-
-
 def worst_remaining(views: list[ProviderView],
                     excludes: frozenset[str] = frozenset()) -> Optional[float]:
     """参与取色窗口的最低剩余量；余额 crit/warn 折算为 5/20 参与取色。
@@ -87,11 +48,10 @@ def worst_remaining(views: list[ProviderView],
         if snap is None:
             continue
         for limit in snap.limits:
-            bucket = limit.limit_name or limit.limit_id
             for w in (limit.primary, limit.secondary):
                 if w is None:
                     continue
-                if key_excluded(f"{v.name}:{bucket}:{w.label}", excludes):
+                if key_excluded(window_key(v.name, limit, w), excludes):
                     continue
                 if w.remaining_percent is not None:
                     values.append(w.remaining_percent)
@@ -118,7 +78,7 @@ def summary_lines(views: list[ProviderView]) -> list[str]:
                 if w.is_balance:
                     lines.append(f"{prefix} · {w.label} {w.abs_text or '?'}")
                 elif w.remaining_percent is not None:
-                    lines.append(f"{prefix} · {w.label} " + tr("剩 {p}%").format(p=f"{w.remaining_percent:.0f}"))
+                    lines.append(f"{prefix} · {w.label} " + w.remaining_text)
                 else:
                     lines.append(f"{prefix} · {w.label} " + tr("未知"))
     return lines or [tr("无数据")]
@@ -135,37 +95,39 @@ class QuotaTray(QObject):
         self.tray = QSystemTrayIcon(make_dot_icon(COLOR_UNKNOWN), parent=self)
         self.tray.setToolTip(tr("Codex 额度"))
 
-        self.action_toggle = QAction(tr("显示悬浮窗"), self)
+        self._titles = {}
+        self._tips = {}
+        self.action_toggle = self._action("显示悬浮窗")
         self.action_toggle.triggered.connect(self._toggle_hud)
         # Qt visibility stays true on another workspace or after WM minimization.
         # Keep a recovery action available independently of that flag.
-        self.action_restore = QAction(tr("找回悬浮窗"), self)
+        self.action_restore = self._action("找回悬浮窗")
         self.action_restore.triggered.connect(self._restore_hud)
-        self.action_all_workspaces = QAction(tr("所有工作区始终显示"), self)
+        self.action_all_workspaces = self._action("所有工作区始终显示")
         self.action_all_workspaces.setCheckable(True)
         self.action_all_workspaces.setChecked(bool(hud._settings.get("all_workspaces")))
         self.action_all_workspaces.toggled.connect(hud.set_all_workspaces)
-        self.action_refresh = QAction(tr("立即刷新"), self)
+        self.action_refresh = self._action("立即刷新")
         self.action_refresh.triggered.connect(self._hud.refresh)
-        self.action_autostart = QAction(tr("开机自启"), self)
+        self.action_autostart = self._action("开机自启")
         self.action_autostart.setCheckable(True)
         self.action_autostart.setChecked(autostart.is_enabled())
         self.action_autostart.toggled.connect(self._toggle_autostart)
-        self.action_phone = QAction(tr("复制手机访问地址"), self)
-        self.action_phone.setToolTip(tr("手机与电脑同一局域网，浏览器打开即看"))
+        self.action_phone = self._action("复制手机访问地址")
+        self._tips[self.action_phone] = "手机与电脑同一局域网，浏览器打开即看"
         self.action_phone.triggered.connect(self._copy_phone_url)
-        self.action_push_url = QAction(tr("推送访问地址到手机"), self)
-        self.action_push_url.setToolTip(tr("通过 ntfy 推送网页地址，手机点通知直接打开"))
+        self.action_push_url = self._action("推送访问地址到手机")
+        self._tips[self.action_push_url] = "通过 ntfy 推送网页地址，手机点通知直接打开"
         self.action_push_url.triggered.connect(self._push_phone_url)
-        self.action_notify = QAction(tr("手机通知（ntfy）订阅指引"), self)
-        self.action_notify.setToolTip(tr("查看/复制订阅主题、命令主题，发送测试推送"))
+        self.action_notify = self._action("手机通知（ntfy）订阅指引")
+        self._tips[self.action_notify] = "查看/复制订阅主题、命令主题，发送测试推送"
         self.action_notify.triggered.connect(self._open_notify_guide)
-        self.action_wizard = QAction(tr("初始设置 / 环境自检"), self)
+        self.action_wizard = self._action("初始设置 / 环境自检")
         self.action_wizard.triggered.connect(self._open_wizard)
-        self.action_logs = QAction(tr("打开日志目录"), self)
-        self.action_logs.setToolTip(tr("用文件管理器打开日志所在文件夹（排障时发我 hud.log）"))
+        self.action_logs = self._action("打开日志目录")
+        self._tips[self.action_logs] = "用文件管理器打开日志所在文件夹（排障时发我 hud.log）"
         self.action_logs.triggered.connect(self._open_log_dir)
-        self.action_providers = QAction(tr("管理额度来源"), self)
+        self.action_providers = self._action("管理额度来源")
         self.action_providers.triggered.connect(self._open_providers)
 
         # 告警阈值预设子菜单（黄线/红线，选择即生效并持久化；任意值可手写 settings.json）
@@ -184,18 +146,21 @@ class QuotaTray(QObject):
             self._thresh_actions.append((a, warn, crit))
         self._thresh_menu.aboutToShow.connect(self._sync_threshold_checks)
 
-        # 两个勾选式子菜单（持久项，见 ChecklistMenu 注释）：
-        # 主模型显示=哪些桶参与托盘图标取色；重置提醒=哪些桶回满时推送到手机
-        self._color_checks = ChecklistMenu(
-            tr("主模型显示"), tr("勾选参与取色，图标按勾选项的最低剩余量变色"),
-            self, self._toggle_color_source)
-        self._notify_checks = ChecklistMenu(
-            tr("重置提醒"), tr("勾选的额度桶回满 100% 时推送手机通知"),
-            self, self._toggle_notify_bucket)
-        self._hud_checks = ChecklistMenu(
-            tr("显示内容"), tr("勾选的额度项显示在悬浮窗里"),
-            self, self._toggle_hud_visible)
-        self.action_quit = QAction(tr("退出"), self)
+        # 原生托盘每次选择都会收起，三个入口共用可连续操作的面板。
+        self._choices = []
+        for tab, title in ((1, "主模型显示"), (2, "重置提醒"), (0, "显示内容")):
+            action = self._action(title)
+            action.triggered.connect(lambda _checked=False, idx=tab: hud.open_display(idx))
+            self._choices.append(action)
+        self._lang_menu = QMenu()
+        self._languages = {}
+        for code, name in LANGUAGES:
+            action = QAction(name, self)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _checked=False, lang=code: hud.change_language(lang))
+            self._languages[code] = action
+            self._lang_menu.addAction(action)
+        self.action_quit = self._action("退出")
         self.action_quit.triggered.connect(self._app.quit)
 
         self._menu = QMenu()
@@ -211,9 +176,10 @@ class QuotaTray(QObject):
         self._menu.addAction(self.action_logs)
         self._menu.addAction(self.action_providers)
         self._menu.addMenu(self._thresh_menu)
-        self._menu.addMenu(self._color_checks.menu)
-        self._menu.addMenu(self._notify_checks.menu)
-        self._menu.addMenu(self._hud_checks.menu)
+        self._menu.addActions(self._choices)
+        self._menu.addMenu(self._lang_menu)
+        hud.language_changed.connect(self._retranslate)
+        self._retranslate()
         self._menu.addSeparator()
         self._summary_anchor = self._menu.addSeparator()  # 摘要行插入到此锚点之前
         self._summary_actions: list[QAction] = []
@@ -283,14 +249,6 @@ class QuotaTray(QObject):
             self._hud._settings.get("tray_color_excludes") or [])
         rem = worst_remaining(views, excludes)
         self.tray.setIcon(make_dot_icon(threshold_color(rem)))
-        # 增量同步两个勾选子菜单（不重建，见 ChecklistMenu 注释）
-        items = window_keys(views)
-        self._color_checks.sync(items, set(excludes))
-        self._notify_checks.sync(
-            items, set(self._hud._settings.get("notify_excludes") or []))
-        self._hud_checks.sync(
-            items, set(self._hud._settings.get("hud_hidden") or []))
-
         lines = summary_lines(views)
         tip = f"{tr('⚡ 额度监控')} v{__version__}\n" + "\n".join(lines)
         stale = next((v for v in views if v.state.stale), None)
@@ -332,28 +290,24 @@ class QuotaTray(QObject):
         self._hud._settings.set("color_crit_threshold", crit)
         self._hud._apply()  # 重渲染 HUD 并 emit state_changed → 托盘图标同步变色
 
-    # ---------- 勾选子菜单 ----------
+    def _action(self, title: str) -> QAction:
+        action = QAction(tr(title), self)
+        self._titles[action] = title
+        return action
 
-    def _toggle_color_source(self, key: str) -> None:
-        s = self._hud._settings
-        all_keys = [k for k, _ in window_keys(self._hud._current_views())]
-        s.set("tray_color_excludes",
-              sorted(toggle_window(s.get("tray_color_excludes") or [], key, all_keys)))
-        self.update_state(self._hud._current_views())  # 图标立即按新取色集合刷新
-
-    def _toggle_notify_bucket(self, key: str) -> None:
-        s = self._hud._settings
-        all_keys = [k for k, _ in window_keys(self._hud._current_views())]
-        s.set("notify_excludes",
-              sorted(toggle_window(s.get("notify_excludes") or [], key, all_keys)))
-        # 无视觉变化，不用刷图标；下次检测回满时即按新集合生效
-
-    def _toggle_hud_visible(self, key: str) -> None:
-        s = self._hud._settings
-        all_keys = [k for k, _ in window_keys(self._hud._current_views())]
-        s.set("hud_hidden",
-              sorted(toggle_window(s.get("hud_hidden") or [], key, all_keys)))
-        self._hud._apply()  # 立即重渲染
+    def _retranslate(self) -> None:
+        for action, msgid in self._titles.items():
+            action.setText(tr(msgid))
+        for action, msgid in self._tips.items():
+            action.setToolTip(tr(msgid))
+        self._thresh_menu.setTitle(tr("告警阈值"))
+        self._lang_menu.setTitle(tr("语言") + " / Language" if language() != "en" else "Language")
+        for code, action in self._languages.items():
+            action.setChecked(code == language())
+        for (action, warn, crit), tag in zip(self._thresh_actions, ("敏感", "默认", "宽松")):
+            action.setText(tr("{w} / {c}（{tag}）").format(w=warn, c=crit, tag=tr(tag)))
+            action.setToolTip(tr("剩余量 ≤ {w}% 显示黄色，≤ {c}% 显示红色").format(w=warn, c=crit))
+        self._sync_toggle_text()
 
     def _sync_toggle_text(self) -> None:
         self.action_toggle.setText(tr("隐藏悬浮窗") if self._hud.isVisible()

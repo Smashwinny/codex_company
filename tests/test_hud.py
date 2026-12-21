@@ -116,7 +116,14 @@ class TestHudSmoke:
         hud._apply()
         # 陈旧标记在该分区自己的新鲜度行上
         assert "数据陈旧" in hud._fresh_labels[0][0].text()
+        assert "数据陈旧" in hud._section_headers[0].text()
+        assert hud._section_headers[0].toolTip() == "no-response"
+        assert hud._fresh_labels[0][0].toolTip() == "no-response"
         assert len(hud._rows) == 2  # 旧数据仍在
+        hud._stores["codex"].on_success(snap())
+        hud._apply()
+        assert "数据陈旧" not in hud._section_headers[0].text()
+        assert hud._section_headers[0].toolTip() == ""
 
     def test_retick_updates_countdown(self, hud):
         hud._stores["codex"].on_success(snap())
@@ -267,6 +274,39 @@ class TestInteractions:
         assert len(live_hud._rows) == 2
         assert "剩 9%" in live_hud._rows[0][0].pct.text()
 
+    def test_independent_provider_updates_while_normal_fetch_is_blocked(self, qapp, monkeypatch):
+        from tests.test_fetcher import _wait_qt
+
+        class BlockedFetcher(_FakeFetcher):
+            def start(self):
+                pass
+
+        monkeypatch.setattr("codex_quota.ui.hud.QuotaFetcher", BlockedFetcher)
+        fast = FakeProvider("example", snapshot=snap())
+        fast.poll_interval_ms = 5_000
+        w = FloatingHud(providers=[FakeProvider(snapshot=snap()), fast])
+        try:
+            w.hide()
+            _wait_qt(lambda: w._pollers["example"]._timer.isActive())
+            assert w._stores["example"].state.snapshot is not None
+            assert w._stores["codex"].state.snapshot is None
+            assert w._fetcher is not None
+            assert [p.name for p in w._fetcher._providers] == ["codex"]
+            assert w._pollers["example"]._timer.interval() == 5_000
+            old = w._stores["example"].state.snapshot
+            fast._snapshot = snap()
+            w.refresh()
+            _wait_qt(lambda: w._stores["example"].state.snapshot is not old)
+            assert not w._any_success  # 独立查询不篡改普通轮询的退避状态
+            w.stop_independent_pollers()
+            monkeypatch.setattr("codex_quota.providers.default_providers", lambda: [])
+            w.reload_providers()
+            assert w._pollers == {}
+        finally:
+            w.stop_independent_pollers()
+            w.close()
+            w.deleteLater()
+
     def test_refresh_button_refetches(self, live_hud):
         assert live_hud._refresh_btn.isEnabled()
         QTest.mouseClick(live_hud._refresh_btn, Qt.MouseButton.LeftButton)
@@ -372,7 +412,7 @@ class TestCountdownText:
         from codex_quota.app_server import QuotaWindow
 
         assert _countdown_text(QuotaWindow(), NOW) == "重置时间未知"
-        assert _countdown_text(QuotaWindow(reset_at=NOW - 5), NOW) == "即将重置"
+        assert _countdown_text(QuotaWindow(reset_at=NOW - 5), NOW) == "已到重置时间，等待确认"
         assert "分后重置" in _countdown_text(QuotaWindow(reset_at=NOW + 600), NOW)
         assert "小时" in _countdown_text(QuotaWindow(reset_at=NOW + 7200), NOW)
         assert "天" in _countdown_text(QuotaWindow(reset_at=NOW + 90000), NOW)
@@ -384,3 +424,31 @@ class TestStateStore:
         assert StateStore.freshness_text(NOW, now=NOW + 30) == "30 秒前"
         assert StateStore.freshness_text(NOW, now=NOW + 300) == "5 分钟前"
         assert StateStore.freshness_text(NOW, now=NOW + 7200) == "2 小时前"
+
+
+@pytest.mark.parametrize("theme", ["classic", "iris", "mint"])
+def test_refresh_keeps_existing_rows(hud, theme):
+    hud.change_theme(theme)
+    hud._on_success("codex", snap())
+    row, _ = hud._rows[0]
+    updated = snap()
+    updated.fetched_at = time.time()
+    updated.primary_limit.primary.used_percent = 60
+    hud._on_success("codex", updated)
+    assert hud._rows[0][0] is row
+    assert "40%" in row.pct.text()
+    assert hud._fresh_labels[0][1].snapshot is updated
+    hud._on_error("codex", "offline")
+    assert hud._rows[0][0] is not row
+    hud._on_success("codex", updated)
+    assert not hud._fresh_labels[0][1].stale
+
+
+def test_recheck_near_reset_excludes_disabled_windows(hud, monkeypatch):
+    monkeypatch.setattr("codex_quota.ui.hud.time.time", lambda: NOW)
+    snapshot = snap()
+    snapshot.primary_limit.primary.reset_at = NOW + 9
+    hud._on_success("codex", snapshot)
+    assert hud._notification_interval(60000) == 10000
+    hud._settings.set("notify_excludes", ["codex"])
+    assert hud._notification_interval(60000) == 60000
